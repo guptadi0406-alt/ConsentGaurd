@@ -1,0 +1,161 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Bell, Menu, Moon, Search, Sun } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { NAV_ITEMS } from './Sidebar';
+import { formatDateTime } from '../../lib/format';
+import { StatusDot } from '../ui/Primitives';
+
+export const Topbar: React.FC<{ onOpenMobile: () => void }> = ({ onOpenMobile }) => {
+  const {
+    route,
+    routeParam,
+    theme,
+    toggleTheme,
+    setCommandOpen,
+    notifications,
+    markAllNotificationsRead,
+    navigate,
+    liveApi,
+    checkLiveApi,
+  } = useApp();
+
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  const currentItem = NAV_ITEMS.find((i) => i.id === route) ?? NAV_ITEMS[0];
+  const unreadCount = notifications.filter((n) => n.unread).length;
+
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
+    };
+    if (notifOpen) window.addEventListener('mousedown', onClick);
+    return () => window.removeEventListener('mousedown', onClick);
+  }, [notifOpen]);
+
+  return (
+    <header className="sticky top-0 z-20 h-14 bg-[var(--bg)] border-b border-[var(--border)] px-5 lg:px-7 flex items-center justify-between gap-4">
+      <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenMobile}
+          aria-label="Open menu"
+          className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] cursor-pointer"
+        >
+          <Menu className="w-4 h-4" />
+        </button>
+
+        <div className="min-w-0 flex items-center gap-2 text-[13px]">
+          <span className="hidden sm:inline text-[var(--text-muted)]">ConsentGuard</span>
+          <span className="hidden sm:inline text-[var(--text-muted)]">/</span>
+          <span className="font-medium text-[var(--text)] truncate">{currentItem.label}</span>
+          {routeParam && (
+            <>
+              <span className="text-[var(--text-muted)]">/</span>
+              <span className="text-[var(--text-secondary)] truncate">{routeParam}</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setCommandOpen(true)}
+          className="hidden md:flex items-center gap-2 h-8 w-56 lg:w-64 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12.5px] text-[var(--text-muted)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+        >
+          <Search className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate flex-1 text-left">Search customer…</span>
+          <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] font-mono-code leading-none text-[var(--text-muted)]">
+            /
+          </kbd>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCommandOpen(true)}
+          aria-label="Search"
+          className="md:hidden w-8 h-8 rounded-md border border-[var(--border)] bg-[var(--surface)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void checkLiveApi()}
+          title="Check seed backend connection"
+          className="hidden xl:inline-flex items-center gap-2 h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-[12px] text-[var(--text-secondary)] whitespace-nowrap"
+        >
+          <StatusDot
+            tone={liveApi.status === 'online' ? 'emerald' : liveApi.status === 'checking' ? 'amber' : 'muted'}
+          />
+          <span>{liveApi.status === 'online' ? 'Connected' : liveApi.status === 'checking' ? 'Checking' : 'Offline'}</span>
+        </button>
+
+        <div className="relative" ref={notifRef}>
+          <button
+            type="button"
+            onClick={() => setNotifOpen((o) => !o)}
+            aria-label="Notifications"
+            className="relative w-8 h-8 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+          >
+            <Bell className="w-4 h-4" />
+            {unreadCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+            )}
+          </button>
+
+          {notifOpen && (
+            <div className="absolute right-0 mt-2 w-80 cg-popover rounded-lg overflow-hidden animate-fade-in z-50">
+              <div className="px-4 py-2.5 border-b border-[var(--border)] flex items-center justify-between">
+                <span className="text-[13px] font-semibold text-[var(--text)]">Notifications</span>
+                <button
+                  type="button"
+                  onClick={markAllNotificationsRead}
+                  className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  Mark read
+                </button>
+              </div>
+              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                {notifications.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      navigate(n.route);
+                      setNotifOpen(false);
+                    }}
+                    className="w-full text-left px-4 py-3 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                  >
+                    <p className={`text-[12.5px] leading-4 ${n.unread ? 'font-medium text-[var(--text)]' : 'text-[var(--text-secondary)]'}`}>
+                      {n.title}
+                    </p>
+                    <p className="text-[12px] text-[var(--text-muted)] mt-1 leading-relaxed">{n.detail}</p>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-1">{formatDateTime(n.ts)}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label="Toggle theme"
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="w-8 h-8 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+        >
+          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+
+        <div
+          title="Privacy Officer"
+          className="h-7 w-7 rounded-full bg-[var(--nav-active)] border border-[var(--border)] flex items-center justify-center text-[11px] font-medium text-[var(--text-secondary)] ml-0.5"
+        >
+          DO
+        </div>
+      </div>
+    </header>
+  );
+};

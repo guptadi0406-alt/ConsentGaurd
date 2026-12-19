@@ -1,0 +1,208 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Clean, restrained light theme — crisp white paper & subtle stone canvas */
+:root {
+  --bg: #f9f9f8;
+  --bg-sidebar: #f4f4f2;
+  --bg-subtle: #f5f5f3;
+  --surface: #ffffff;
+  --surface-elevated: #fafaf9;
+  --surface-hover: #f5f5f3;
+  --nav-active: #eaeae6;
+  --inset: #f4f4f2;
+  --border: #e6e5e1;
+  --border-strong: #d4d3ce;
+  --border-subtle: #efeee9;
+  --border-accent: #c1d4c8;
+
+  --text: #161614;
+  --text-secondary: #4e4e4a;
+  --text-muted: #757570;
+
+  --cta-bg: #161614;
+  --cta-hover: #2c2c28;
+  --cta-text: #ffffff;
+
+  --accent: #2c6e49;
+  --accent-bright: #245b3c;
+  --accent-soft: #eef5f0;
+
+  --danger: #9f2d2d;
+  --danger-fill: #c04a42;
+  --danger-soft: #fbf2f1;
+
+  --warning: #8a5a14;
+  --warning-fill: #c48829;
+  --warning-soft: #fbf5ea;
+
+  --slate-blue: #4f6d94;
+  --info: #4e4e4a;
+  --info-soft: #f2f2ef;
+
+  --shadow-card: 0 1px 2px rgba(22, 22, 20, 0.03);
+  --shadow-pop: 0 10px 28px -8px rgba(22, 22, 20, 0.12), 0 2px 6px rgba(22, 22, 20, 0.04);
+  --grid-line: rgba(22, 22, 20, 0.045);
+  color-scheme: light;
+}
+
+/* Neutral matte dark mode — zero muddy brown/green tint, calm like macOS / GitHub / Notion */
+.dark {
+  --bg: #121213;
+  --bg-sidebar: #0e0e0f;
+  --bg-subtle: #151517;
+  --surface: #18181a;
+  --surface-elevated: #1e1e21;
+  --surface-hover: #222226;
+  --nav-active: #232327;
+  --inset: #141416;
+  --border: #26262a;
+  --border-strong: #34343a;
+  --border-subtle: #202024;
+  --border-accent: #2f4a3a;
+
+  --text: #ededef;
+  --text-secondary: #a1a1a8;
+  --text-muted: #72727a;
+
+  --cta-bg: #ededef;
+  --cta-hover: #d8d8dc;
+  --cta-text: #121213;
+
+  --accent: #4fa074;
+  --accent-bright: #6bb88e;
+  --accent-soft: rgba(79, 160, 116, 0.12);
+
+  --danger: #e07b74;
+  --danger-fill: #cf635b;
+  --danger-soft: rgba(207, 99, 91, 0.12);
+
+  --warning: #d9a74e;
+  --warning-fill: #c99438;
+  --warning-soft: rgba(201, 148, 56, 0.12);
+
+  --slate-blue: #7b9bc4;
+  --info: #a1a1a8;
+  --info-soft: rgba(161, 161, 168, 0.1);
+
+  --shadow-card: none;
+  --shadow-pop: 0 16px 38px -10px rgba(0, 0, 0, 0.6);
+  --grid-line: rgba(255, 255, 255, 0.035);
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    margin: 0;
+    padding: 0;
+  }
+
+  * {
+    border-color: var(--border);
+  }
+
+  svg.lucide {
+    stroke-width: 1.5;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+}
+
+.font-mono-code {
+  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cg-card,
+.cg-card-accent {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+
+.cg-popover {
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
+}
+
+.cg-subtle-grid {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+@keyframes cg-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: cg-fade-in 140ms ease-out;
+}
+
+@keyframes cg-slide-in-right {
+  from {
+    opacity: 0.9;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-drawer {
+  animation: cg-slide-in-right 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes cg-pulse-flat {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.cg-skeleton {
+  background-color: var(--inset);
+  animation: cg-pulse-flat 1.4s ease-in-out infinite;
+}

@@ -1,0 +1,572 @@
+"""Verifiable, atomic, idempotent personal data erasure engine."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List
+
+from backend.config import AppConfig
+from backend.database.db import Database
+from backend.services.audit_service import AuditService
+from backend.services.consent_service import ConsentService
+from backend.services.discovery_service import DiscoveryService
+from backend.utils.file_ops import (
+    atomic_write_json,
+    atomic_write_text,
+    create_controlled_backup,
+    safe_read_json,
+)
+from backend.utils.hashing import anonymisation_token
+from backend.utils.validators import (
+    build_phone_regex,
+    normalize_phone,
+    utc_now_iso,
+    validate_actor,
+    validate_safe_id,
+    validate_user_id,
+)
+
+
+class ErasureService:
+    """Executes real customer-scoped erasure across SQLite, logs, and JSON layers."""
+
+    def __init__(
+        self,
+        db: Database,
+        audit: AuditService,
+        discovery: DiscoveryService,
+        consents: ConsentService,
+        config: AppConfig,
+    ) -> None:
+        self.db = db
+        self.audit = audit
+        self.discovery = discovery
+        self.consents = consents
+        self.config = config
+
+    def _rel(self, path: Path) -> str:
+        try:
+            return str(path.resolve().relative_to(self.config.base_dir.resolve()))
+        except ValueError:
+            return path.name
+
+    def _action_for_store(self, storage_type: str) -> str:
+        return {
+            "sqlite_users": "ANONYMISE_USER_ROW",
+            "sqlite_orders": "ANONYMISE_ORDER_PII",
+            "sqlite_tickets": "REDACT_TICKET_TEXT",
+            "sqlite_marketing": "DELETE_MARKETING_ROWS",
+            "app_log": "REDACT_APP_LOG_LINES",
+            "access_log": "TOKENISE_ACCESS_LOG_IDS",
+            "cache": "EVICT_CACHE_KEY",
+            "analytics": "PSEUDONYMISE_ANALYTICS",
+            "exports": "ANONYMISE_EXPORT_ROWS",
+            "backups": "MANUAL_REVIEW_BACKUP",
+        }.get(storage_type, "MANUAL_REVIEW")
+
+    def create_request(
+        self,
+        *,
+        user_id: str,
+        reason: str = "Customer right to erasure request",
+        requested_by: str = "customer",
+    ) -> Dict[str, Any]:
+        uid = validate_user_id(user_id)
+        actor = validate_actor(requested_by, default="customer")
+        user = self.db.query_one("SELECT id, name, email, phone FROM users WHERE id = ?", (uid,))
+        if user is None:
+            raise LookupError(f"Customer '{uid}' not found")
+
+        request_id = f"ER-{uuid.uuid4().hex[:8].upper()}"
+        now = utc_now_iso()
+
+        # Run real discovery first to build an exact deletion plan
+        scan = self.discovery.scan_user(uid, actor=actor, persist_lineage=True, record_audit=True)
+        plan = {
+            "original_email": user["email"],
+            "original_phone": user["phone"],
+            "anon_token": f"anon_{anonymisation_token(uid)}",
+            "storage_summary": scan["storage_summary"],
+            "total_records_matched": scan["total_records_matched"],
+            "external_processors_note": (
+                "External third-party copies outside seed_app storage are excluded from automated erasure."
+            ),
+        }
+
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO erasure_requests
+                (id, user_id, status, reason, requested_by, requested_at, updated_at, plan_json)
+                VALUES (?, ?, 'PLANNED', ?, ?, ?, ?, ?)
+                """,
+                (request_id, uid, str(reason)[:500], actor, now, now, json.dumps(plan)),
+            )
+            for s in scan["storage_summary"]:
+                st = s["storage_type"]
+                matched = int(s["records_matched"])
+                action = self._action_for_store(st)
+                if st == "backups":
+                    init_status = "MANUAL_REVIEW" if matched > 0 else "SKIPPED_NOT_FOUND"
+                else:
+                    init_status = "PENDING" if matched > 0 else "SKIPPED_NOT_FOUND"
+                conn.execute(
+                    """
+                    INSERT INTO erasure_tasks
+                    (request_id, storage_type, storage_location, record_ref, action, status, records_matched)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (request_id, st, s["storage_location"], f"{st}:{uid}", action, init_status, matched),
+                )
+
+        self.audit.record(
+            event_type="ERASURE_REQUESTED",
+            actor=actor,
+            payload={
+                "request_id": request_id,
+                "user_id": uid,
+                "matched_records": scan["total_records_matched"],
+                "layers_matched": scan["storage_layers_matched"],
+            },
+        )
+        return self.get_request(request_id)
+
+    def _snapshot_files_for_demo_restore(self, request_id: str) -> None:
+        """Create controlled rollback copies outside data/backups before mutating files."""
+        snap_dir = self.config.demo_backup_restore_dir / request_id
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        for src in (self.config.app_log_path, self.config.access_log_path, self.config.cache_path):
+            if src.exists():
+                create_controlled_backup(src, snap_dir, "pre_erasure")
+        for src_dir, tag in ((self.config.analytics_dir, "analytics"), (self.config.exports_dir, "exports")):
+            if src_dir.exists():
+                dest = snap_dir / tag
+                if not dest.exists():
+                    shutil.copytree(src_dir, dest)
+
+    def restore_demo_snapshot(self, request_id: str) -> Dict[str, Any]:
+        """Controlled restore helper for demonstration files (leaves shop.db untouched)."""
+        rid = validate_safe_id(request_id, "request_id")
+        snap_dir = self.config.demo_backup_restore_dir / rid
+        if not snap_dir.exists():
+            raise LookupError(f"No demo file snapshot found for '{rid}'")
+        restored: List[str] = []
+        for target, stem in (
+            (self.config.app_log_path, "app"),
+            (self.config.access_log_path, "access"),
+            (self.config.cache_path, "session_cache"),
+        ):
+            src = snap_dir / f"{stem}.pre_erasure{target.suffix}"
+            if src.exists():
+                shutil.copy2(src, target)
+                restored.append(self._rel(target))
+        for target_dir, tag in ((self.config.analytics_dir, "analytics"), (self.config.exports_dir, "exports")):
+            src_dir = snap_dir / tag
+            if src_dir.exists():
+                for f in src_dir.glob("*.json"):
+                    shutil.copy2(f, target_dir / f.name)
+                restored.append(self._rel(target_dir))
+        return {"request_id": rid, "restored_paths": restored}
+
+    def execute_request(self, request_id: str, *, actor: str = "dpo") -> Dict[str, Any]:
+        rid = validate_safe_id(request_id, "request_id")
+        clean_actor = validate_actor(actor, default="dpo")
+        req = self.db.query_one("SELECT * FROM erasure_requests WHERE id = ?", (rid,))
+        if req is None:
+            raise LookupError(f"Erasure request '{rid}' not found")
+
+        plan = json.loads(req["plan_json"] or "{}")
+        uid = req["user_id"]
+        orig_email = plan.get("original_email")
+        orig_phone = plan.get("original_phone")
+        anon_id = plan.get("anon_token") or f"anon_{anonymisation_token(uid)}"
+
+        now = utc_now_iso()
+        self.db.execute(
+            "UPDATE erasure_requests SET status = 'EXECUTING', updated_at = ? WHERE id = ?",
+            (now, rid),
+        )
+        self._snapshot_files_for_demo_restore(rid)
+
+        tasks = self.db.query_all(
+            "SELECT * FROM erasure_tasks WHERE request_id = ? ORDER BY id ASC", (rid,)
+        )
+
+        # Build matchers anchored strictly to original strong identifiers
+        uid_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(uid)}(?![A-Za-z0-9_])")
+        email_clean = (orig_email or "").strip().lower()
+        email_re = (
+            re.compile(rf"(?<![A-Za-z0-9._%+-]){re.escape(email_clean)}(?![A-Za-z0-9.-])", re.IGNORECASE)
+            if email_clean and not email_clean.endswith("@redacted.invalid")
+            else None
+        )
+        norm_phone = normalize_phone(orig_phone) if orig_phone and orig_phone != "REDACTED" else ""
+        phone_re = build_phone_regex(norm_phone) if len(norm_phone) >= 10 else None
+
+        for task in tasks:
+            st = task["storage_type"]
+            # Idempotency: do not re-execute completed or skipped tasks
+            if task["status"] in ("COMPLETED", "SKIPPED_NOT_FOUND"):
+                continue
+            if st == "backups":
+                self.db.execute(
+                    """
+                    UPDATE erasure_tasks
+                    SET status = 'MANUAL_REVIEW',
+                        detail_json = ?,
+                        executed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        json.dumps(
+                            {
+                                "note": (
+                                    "Immutable backup snapshot requires manual archive review or "
+                                    "restore-time tombstone suppression; not auto-deleted."
+                                )
+                            }
+                        ),
+                        utc_now_iso(),
+                        task["id"],
+                    ),
+                )
+                continue
+
+            deleted = 0
+            anonymised = 0
+            err_msg: str | None = None
+            status = "COMPLETED"
+            detail: Dict[str, Any] = {}
+
+            try:
+                if st == "sqlite_users":
+                    with self.db.transaction() as conn:
+                        cur = conn.execute(
+                            """
+                            UPDATE users
+                            SET name = 'ERASED_USER',
+                                email = ?,
+                                phone = 'REDACTED',
+                                dob = '1900-01-01',
+                                city = 'REDACTED',
+                                pincode = '000000',
+                                address = 'REDACTED'
+                            WHERE id = ?
+                            """,
+                            (f"erased+{anon_id}@redacted.invalid", uid),
+                        )
+                        anonymised = cur.rowcount
+                    detail = {"method": "In-place anonymisation preserving FK integrity with orders/tickets"}
+
+                elif st == "sqlite_orders":
+                    with self.db.transaction() as conn:
+                        cur = conn.execute(
+                            "UPDATE orders SET ship_address = 'REDACTED', ship_phone = 'REDACTED' WHERE user_id = ?",
+                            (uid,),
+                        )
+                        anonymised = cur.rowcount
+                    detail = {"method": "PII fields redacted; non-personal transaction amounts retained"}
+
+                elif st == "sqlite_tickets":
+                    with self.db.transaction() as conn:
+                        cur = conn.execute(
+                            "UPDATE tickets SET message = '[REDACTED_BY_ERASURE]' WHERE user_id = ?",
+                            (uid,),
+                        )
+                        anonymised = cur.rowcount
+                    detail = {"method": "Free-text ticket content redacted preserving ticket metadata"}
+
+                elif st == "sqlite_marketing":
+                    with self.db.transaction() as conn:
+                        rows = conn.execute("SELECT rowid, email, phone FROM marketing_list").fetchall()
+                        to_del = [
+                            r["rowid"]
+                            for r in rows
+                            if (email_clean and (r["email"] or "").strip().lower() == email_clean)
+                            or (norm_phone and normalize_phone(r["phone"]) == norm_phone)
+                        ]
+                        for rowid in to_del:
+                            conn.execute("DELETE FROM marketing_list WHERE rowid = ?", (rowid,))
+                        deleted = len(to_del)
+                    detail = {"method": "Row-level delete matched strictly on email / normalized phone"}
+
+                elif st == "app_log":
+                    if self.config.app_log_path.exists():
+                        out_lines: List[str] = []
+                        with self.config.app_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                            for line in handle:
+                                if (
+                                    uid_re.search(line)
+                                    or (email_re and email_re.search(line))
+                                    or (phone_re and phone_re.search(line))
+                                ):
+                                    ts_prefix = line[:20] if len(line) >= 20 else ""
+                                    lvl_match = re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (\w+) (\w+)", line)
+                                    lvl = lvl_match.group(1) if lvl_match else "INFO"
+                                    ev = lvl_match.group(2) if lvl_match else "redacted_event"
+                                    out_lines.append(
+                                        f"{ts_prefix}{lvl} {ev} user=[REDACTED_USER] pii=[REDACTED_BY_ERASURE]\n"
+                                    )
+                                    anonymised += 1
+                                else:
+                                    out_lines.append(line)
+                        atomic_write_text(self.config.app_log_path, "".join(out_lines))
+                    detail = {"method": "Atomic line-level PII redaction preserving unrelated log lines"}
+
+                elif st == "access_log":
+                    if self.config.access_log_path.exists():
+                        out_lines = []
+                        with self.config.access_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                            for line in handle:
+                                if uid_re.search(line):
+                                    out_lines.append(uid_re.sub(anon_id, line))
+                                    anonymised += 1
+                                else:
+                                    out_lines.append(line)
+                        atomic_write_text(self.config.access_log_path, "".join(out_lines))
+                    detail = {"method": "Subject ID pseudonymised; staff audit trail retained"}
+
+                elif st == "cache":
+                    cache = safe_read_json(self.config.cache_path, default={})
+                    if isinstance(cache, dict):
+                        keys_to_drop = [
+                            k
+                            for k, v in cache.items()
+                            if k == uid
+                            or (
+                                isinstance(v, dict)
+                                and email_clean
+                                and (v.get("email") or "").strip().lower() == email_clean
+                            )
+                        ]
+                        for k in keys_to_drop:
+                            del cache[k]
+                            deleted += 1
+                        if deleted > 0:
+                            atomic_write_json(self.config.cache_path, cache)
+                    detail = {"method": "Customer key evicted atomically from session_cache.json"}
+
+                elif st == "analytics":
+                    if self.config.analytics_dir.exists():
+                        for path in sorted(self.config.analytics_dir.glob("*.json")):
+                            arr = safe_read_json(path, default=[])
+                            if not isinstance(arr, list):
+                                continue
+                            changed = False
+                            for ev in arr:
+                                if not isinstance(ev, dict):
+                                    continue
+                                if ev.get("user") == uid or (
+                                    norm_phone and normalize_phone(ev.get("phone_hash_hint")) == norm_phone
+                                ):
+                                    ev["user"] = anon_id
+                                    ev["phone_hash_hint"] = "REDACTED"
+                                    ev["city"] = "REDACTED"
+                                    anonymised += 1
+                                    changed = True
+                            if changed:
+                                atomic_write_json(path, arr)
+                    detail = {"method": "Monthly analytics events pseudonymised in place"}
+
+                elif st == "exports":
+                    if self.config.exports_dir.exists():
+                        for path in sorted(self.config.exports_dir.glob("*.json")):
+                            arr = safe_read_json(path, default=[])
+                            if not isinstance(arr, list):
+                                continue
+                            changed = False
+                            for row in arr:
+                                if not isinstance(row, dict):
+                                    continue
+                                if row.get("user_id") == uid or (
+                                    norm_phone and normalize_phone(row.get("ship_phone")) == norm_phone
+                                ):
+                                    row["user_id"] = anon_id
+                                    row["ship_address"] = "REDACTED"
+                                    row["ship_phone"] = "REDACTED"
+                                    anonymised += 1
+                                    changed = True
+                            if changed:
+                                atomic_write_json(path, arr)
+                    detail = {"method": "Exported order PII redacted; unrelated orders and totals preserved"}
+
+                else:
+                    status = "MANUAL_REVIEW"
+                    detail = {"note": f"No automated handler configured for storage_type='{st}'"}
+
+            except Exception as exc:
+                status = "FAILED"
+                err_msg = f"{type(exc).__name__}: failed processing {st}"
+
+            self.db.execute(
+                """
+                UPDATE erasure_tasks
+                SET status = ?, records_deleted = ?, records_anonymised = ?,
+                    attempts = attempts + 1, error_message = ?,
+                    executed_at = ?, detail_json = ?
+                WHERE id = ?
+                """,
+                (status, deleted, anonymised, err_msg, utc_now_iso(), json.dumps(detail), task["id"]),
+            )
+
+        # Withdraw all active consents to prevent post-erasure processing
+        if self.db.query_one("SELECT id FROM users WHERE id = ?", (uid,)):
+            for purp in ("marketing", "analytics", "third_party_sharing", "customer_support"):
+                existing_c = self.db.query_one(
+                    "SELECT status FROM consents WHERE user_id = ? AND purpose = ?", (uid, purp)
+                )
+                if existing_c and existing_c["status"] == "granted":
+                    self.consents.withdraw_consent(
+                        user_id=uid,
+                        purpose=purp,
+                        actor=clean_actor,
+                        reason=f"Auto-withdrawn during erasure request {rid}",
+                    )
+
+        # Re-scan verification across all stores using original identifiers
+        verification_scan = self.discovery.scan_user(
+            uid,
+            actor=clean_actor,
+            persist_lineage=True,
+            record_audit=False,
+            override_email=orig_email,
+            override_phone=orig_phone,
+            ignore_anonymised_user_row=True,
+        )
+        mutable_residuals = [
+            s
+            for s in verification_scan["storage_summary"]
+            if s["storage_type"] != "backups" and s["records_matched"] > 0
+        ]
+        backup_residuals = [
+            s
+            for s in verification_scan["storage_summary"]
+            if s["storage_type"] == "backups" and s["records_matched"] > 0
+        ]
+
+        refreshed_tasks = self.db.query_all(
+            "SELECT * FROM erasure_tasks WHERE request_id = ? ORDER BY id ASC", (rid,)
+        )
+        failed_tasks = [t for t in refreshed_tasks if t["status"] == "FAILED"]
+        manual_tasks = [t for t in refreshed_tasks if t["status"] == "MANUAL_REVIEW"]
+        total_deleted = sum(int(t["records_deleted"]) for t in refreshed_tasks)
+        total_anonymised = sum(int(t["records_anonymised"]) for t in refreshed_tasks)
+
+        verified_clean = len(mutable_residuals) == 0 and len(failed_tasks) == 0
+        verified_at = utc_now_iso()
+
+        for t in refreshed_tasks:
+            if t["status"] in ("COMPLETED", "SKIPPED_NOT_FOUND"):
+                self.db.execute("UPDATE erasure_tasks SET verified_at = ? WHERE id = ?", (verified_at, t["id"]))
+
+        if failed_tasks or mutable_residuals:
+            final_status = "FAILED"
+            verification_status = "VERIFICATION_FAILED"
+        elif manual_tasks or backup_residuals:
+            final_status = "PARTIAL_MANUAL_REVIEW"
+            verification_status = "VERIFIED_MUTABLE_ONLY_BACKUP_MANUAL_REVIEW"
+        else:
+            final_status = "COMPLETED"
+            verification_status = "VERIFIED_COMPLETE"
+
+        summary = {
+            "records_deleted": total_deleted,
+            "records_anonymised": total_anonymised,
+            "tasks_completed": sum(1 for t in refreshed_tasks if t["status"] == "COMPLETED"),
+            "tasks_manual_review": len(manual_tasks),
+            "tasks_failed": len(failed_tasks),
+            "tasks_skipped": sum(1 for t in refreshed_tasks if t["status"] == "SKIPPED_NOT_FOUND"),
+        }
+        verification = {
+            "verification_status": verification_status,
+            "verified_at": verified_at,
+            "mutable_residuals": mutable_residuals,
+            "backup_residuals_manual_review": backup_residuals,
+            "external_services_note": "Third-party external services are not covered by automated erasure.",
+        }
+
+        self.db.execute(
+            """
+            UPDATE erasure_requests
+            SET status = ?, updated_at = ?, completed_at = ?, summary_json = ?, verification_json = ?
+            WHERE id = ?
+            """,
+            (
+                final_status,
+                verified_at,
+                verified_at if final_status in ("COMPLETED", "PARTIAL_MANUAL_REVIEW") else None,
+                json.dumps(summary),
+                json.dumps(verification),
+                rid,
+            ),
+        )
+
+        self.audit.record(
+            event_type="ERASURE_EXECUTED",
+            actor=clean_actor,
+            payload={
+                "request_id": rid,
+                "user_id": uid,
+                "status": final_status,
+                "verification_status": verification_status,
+                "records_deleted": total_deleted,
+                "records_anonymised": total_anonymised,
+                "tasks_manual_review": len(manual_tasks),
+                "tasks_failed": len(failed_tasks),
+            },
+        )
+        return self.get_request(rid)
+
+    def _hydrate(self, row: Dict[str, Any], include_tasks: bool = True) -> Dict[str, Any]:
+        out = {
+            "id": row["id"],
+            "user_id": row["user_id"],
+            "status": row["status"],
+            "reason": row["reason"],
+            "requested_by": row["requested_by"],
+            "requested_at": row["requested_at"],
+            "updated_at": row["updated_at"],
+            "completed_at": row["completed_at"],
+            "summary": json.loads(row["summary_json"]) if row["summary_json"] else None,
+            "verification": json.loads(row["verification_json"]) if row["verification_json"] else None,
+        }
+        if include_tasks:
+            tasks = self.db.query_all(
+                "SELECT * FROM erasure_tasks WHERE request_id = ? ORDER BY id ASC", (row["id"],)
+            )
+            for t in tasks:
+                if t.get("detail_json"):
+                    try:
+                        t["detail"] = json.loads(t["detail_json"])
+                    except json.JSONDecodeError:
+                        t["detail"] = None
+                else:
+                    t["detail"] = None
+                t.pop("detail_json", None)
+            out["tasks"] = tasks
+        return out
+
+    def list_requests(self, *, status: str | None = None, user_id: str | None = None) -> List[Dict[str, Any]]:
+        where: List[str] = []
+        params: List[Any] = []
+        if status:
+            where.append("status = ?")
+            params.append(status.strip().upper())
+        if user_id:
+            where.append("user_id = ?")
+            params.append(validate_user_id(user_id))
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        rows = self.db.query_all(
+            f"SELECT * FROM erasure_requests {clause} ORDER BY requested_at DESC", params
+        )
+        return [self._hydrate(r, include_tasks=False) for r in rows]
+
+    def get_request(self, request_id: str) -> Dict[str, Any]:
+        rid = validate_safe_id(request_id, "request_id")
+        row = self.db.query_one("SELECT * FROM erasure_requests WHERE id = ?", (rid,))
+        if row is None:
+            raise LookupError(f"Erasure request '{rid}' not found")
+        return self._hydrate(row, include_tasks=True)

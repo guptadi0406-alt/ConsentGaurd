@@ -1,0 +1,369 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowRight, Download, RefreshCw } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import {
+  fetchDashboardConsentStats,
+  fetchDashboardOverview,
+  fetchDashboardRecentActivity,
+  fetchUserDiscovery,
+  scanUserDiscovery,
+  type BackendAuditEvent,
+  type BackendConsentSummary,
+  type BackendDashboardOverview,
+  type BackendDiscoveryResult,
+} from '../lib/api';
+import { downloadTextFile, formatDateTime, formatNumber, truncateHash } from '../lib/format';
+import {
+  Button,
+  Card,
+  InlineStatus,
+  MetricCard,
+  PageHeader,
+} from '../components/ui/Primitives';
+
+export const OverviewPage: React.FC = () => {
+  const { navigate, refreshVersion, bumpRefresh, pushToast, liveApi } = useApp();
+
+  const [overview, setOverview] = useState<BackendDashboardOverview | null>(null);
+  const [consentStats, setConsentStats] = useState<BackendConsentSummary | null>(null);
+  const [u402Discovery, setU402Discovery] = useState<BackendDiscoveryResult | null>(null);
+  const [recentEvents, setRecentEvents] = useState<BackendAuditEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const [ovRes, csRes, discRes, actRes] = await Promise.all([
+      fetchDashboardOverview(),
+      fetchDashboardConsentStats(),
+      fetchUserDiscovery('user_402'),
+      fetchDashboardRecentActivity(6),
+    ]);
+    setLoading(false);
+
+    if (!ovRes.ok) {
+      setError(ovRes.error ?? 'Backend unreachable');
+      return;
+    }
+    setOverview(ovRes.data);
+    if (csRes.ok && csRes.data) setConsentStats(csRes.data);
+    if (discRes.ok && discRes.data) setU402Discovery(discRes.data);
+    if (actRes.ok && actRes.data) setRecentEvents(actRes.data);
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData, refreshVersion]);
+
+  const handleScan = async () => {
+    setScanning(true);
+    const res = await scanUserDiscovery('user_402');
+    setScanning(false);
+    if (res.ok && res.data) {
+      setU402Discovery(res.data);
+      bumpRefresh();
+      pushToast({
+        title: 'Scan completed',
+        description: `Found ${res.data.total_records_matched} records for user_402 across ${res.data.storage_layers_matched} stores.`,
+        tone: 'success',
+      });
+    } else {
+      pushToast({ title: 'Scan failed', description: res.error ?? 'Backend error', tone: 'error' });
+    }
+  };
+
+  const handleExport = () => {
+    if (!overview) return;
+    const summary = {
+      note: 'Operational summary from live ConsentGuard backend — guidance only, not legal advice.',
+      exported_at: new Date().toISOString(),
+      backend_status: liveApi.status,
+      overview,
+      consent_stats: consentStats,
+      user_402_storage: u402Discovery?.storage_summary ?? [],
+    };
+    downloadTextFile('consentguard-summary-DRAFT.json', JSON.stringify(summary, null, 2), 'application/json');
+    pushToast({ title: 'Summary downloaded', description: 'Saved as a live snapshot JSON file.', tone: 'info' });
+  };
+
+  const granted = consentStats?.granted ?? overview?.active_consents ?? 0;
+  const withdrawn = consentStats?.withdrawn ?? overview?.withdrawn_consents ?? 0;
+  const pending = consentStats?.pending ?? overview?.pending_consents ?? 0;
+  const totalRecorded = Math.max(1, granted + withdrawn + pending);
+  const hasConsentRecords = granted + withdrawn + pending > 0;
+  const grantedPct = hasConsentRecords ? (granted / totalRecorded) * 100 : 0;
+  const withdrawnPct = hasConsentRecords ? (withdrawn / totalRecorded) * 100 : 0;
+  const pendingPct = hasConsentRecords ? (pending / totalRecorded) * 100 : 0;
+
+  const groupedFootprint = (() => {
+    const byType = Object.fromEntries(
+      (u402Discovery?.storage_summary ?? []).map((s) => [s.storage_type, s.records_matched])
+    );
+    const dbCount = (byType.sqlite_users ?? 0) + (byType.sqlite_orders ?? 0) + (byType.sqlite_tickets ?? 0) + (byType.sqlite_marketing ?? 0);
+    const logCount = (byType.app_log ?? 0) + (byType.access_log ?? 0);
+    const expCount = byType.exports ?? 0;
+    const bakCache = (byType.cache ?? 0) + (byType.backups ?? 0);
+    const items = [
+      { label: 'Customer database', count: dbCount, unit: 'records', color: 'var(--accent)' },
+      { label: 'Activity logs', count: logCount, unit: 'entries', color: 'var(--accent)' },
+      { label: 'Exported orders', count: expCount, unit: 'records', color: 'var(--slate-blue)' },
+      { label: 'Cache & backup', count: bakCache, unit: 'copies', color: 'var(--warning-fill)' },
+    ];
+    const max = Math.max(1, ...items.map((i) => i.count));
+    return items.map((i) => ({ ...i, pct: i.count > 0 ? Math.max(10, (i.count / max) * 100) : 0 }));
+  })();
+
+  const analyticsCount =
+    u402Discovery?.storage_summary.find((s) => s.storage_type === 'analytics')?.records_matched ?? 0;
+
+  return (
+    <div className="animate-fade-in">
+      <PageHeader
+        title="Overview"
+        subtitle="Live consent, storage, erasure, and security metrics from the SQLite backend."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              loading={scanning}
+              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => void handleScan()}
+            >
+              Scan user_402
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!overview}
+              icon={<Download className="w-3.5 h-3.5" />}
+              onClick={handleExport}
+            >
+              Download summary
+            </Button>
+          </>
+        }
+      />
+
+      {error && (
+        <div className="mb-5 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-3 text-[13px] text-[var(--danger)] flex flex-wrap items-center justify-between gap-2">
+          <span>{error}</span>
+          <Button variant="outline" size="xs" onClick={() => void loadData()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-5">
+        <MetricCard
+          label="Customers"
+          value={overview ? formatNumber(overview.total_customers) : loading ? '…' : '—'}
+          hint={overview ? `${overview.minors_count} under 18` : 'From shop.db'}
+          onClick={() => navigate('customers')}
+        />
+        <MetricCard
+          label="Consents granted"
+          value={overview ? formatNumber(overview.active_consents) : loading ? '…' : '—'}
+          hint={
+            hasConsentRecords
+              ? `${grantedPct.toFixed(0)}% of ${granted + withdrawn + pending} recorded`
+              : 'No choices recorded yet'
+          }
+          onClick={() => navigate('consent')}
+        />
+        <MetricCard
+          label="Delete requests"
+          value={overview ? formatNumber(overview.pending_erasure_requests + overview.partial_manual_review_erasures) : loading ? '…' : '—'}
+          hint={
+            overview
+              ? `${overview.completed_erasures} done · ${overview.failed_erasures} failed`
+              : 'Loading'
+          }
+          onClick={() => navigate('erasure')}
+        />
+        <MetricCard
+          label="Incidents"
+          value={overview ? formatNumber(overview.security_incidents) : loading ? '…' : '—'}
+          hint={
+            overview
+              ? `${overview.incidents_by_severity?.CRITICAL ?? 0} critical · ${overview.affected_customers} affected`
+              : 'Loading'
+          }
+          onClick={() => navigate('incidents')}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
+        <Card className="flex flex-col justify-between">
+          <div>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-[14px] font-semibold text-[var(--text)]">Customer consent</h3>
+                <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+                  Live totals persisted in SQLite consents table.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('consent')}
+                className="inline-flex items-center gap-1 text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer shrink-0"
+              >
+                Manage
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            <div className="h-2 w-full rounded-full overflow-hidden flex gap-0.5 bg-[var(--inset)] mt-5 mb-4">
+              <div className="h-full" style={{ width: `${grantedPct}%`, backgroundColor: 'var(--accent)' }} />
+              <div className="h-full" style={{ width: `${withdrawnPct}%`, backgroundColor: 'var(--danger-fill)' }} />
+              <div className="h-full" style={{ width: `${pendingPct}%`, backgroundColor: 'var(--warning-fill)' }} />
+            </div>
+
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {[
+                { label: 'Granted', pct: grantedPct, count: granted, color: 'var(--accent)' },
+                { label: 'Withdrawn', pct: withdrawnPct, count: withdrawn, color: 'var(--danger-fill)' },
+                { label: 'Pending', pct: pendingPct, count: pending, color: 'var(--warning-fill)' },
+              ].map((row) => (
+                <div key={row.label} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
+                    <span className="text-[13px] text-[var(--text)]">{row.label}</span>
+                  </div>
+                  <div className="flex items-center gap-4 text-[13px] tabular-nums">
+                    <span className="text-[var(--text)] font-medium w-9 text-right">{row.pct.toFixed(0)}%</span>
+                    <span className="text-[var(--text-muted)] w-12 text-right">{formatNumber(row.count)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <p className="mt-4 pt-3 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
+            {consentStats
+              ? `${consentStats.total_events} consent events recorded · ${consentStats.marketing_list_rows} in marketing_list`
+              : 'Grant or withdraw consent in the Consent page to update live totals.'}
+          </p>
+        </Card>
+
+        <Card className="flex flex-col justify-between">
+          <div>
+            <div className="flex items-start justify-between gap-4 mb-3">
+              <div>
+                <h3 className="text-[14px] font-semibold text-[var(--text)]">Where Ananya&apos;s data lives</h3>
+                <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+                  Live discovery results for user_402 from backend storage scan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('lineage', 'user_402')}
+                className="inline-flex items-center gap-1 text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer shrink-0"
+              >
+                Data flow
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {groupedFootprint.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => navigate('discovery', 'user_402')}
+                  className="w-full h-11 flex items-center justify-between gap-3 hover:bg-[var(--surface-hover)] -mx-2 px-2 rounded transition-colors cursor-pointer text-left"
+                  style={{ width: 'calc(100% + 16px)' }}
+                >
+                  <span className="text-[13px] text-[var(--text)] truncate">{item.label}</span>
+                  <div className="flex items-center gap-3.5 shrink-0">
+                    <div className="hidden sm:block w-24 h-1.5 rounded-full bg-[var(--inset)] overflow-hidden">
+                      <div className="h-full rounded-full" style={{ width: `${item.pct}%`, backgroundColor: item.color }} />
+                    </div>
+                    <span className="text-[12.5px] tabular-nums w-20 text-right text-[var(--text-secondary)]">
+                      {item.count} {item.unit}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between text-[12px] text-[var(--text-muted)]">
+            <span>{analyticsCount === 0 ? 'No records found in analytics.' : `${analyticsCount} analytics records matched.`}</span>
+            <button
+              type="button"
+              onClick={() => navigate('discovery', 'user_402')}
+              className="text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+            >
+              Inspect files
+            </button>
+          </div>
+        </Card>
+      </div>
+
+      <Card padding="none">
+        <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)]">
+          <div>
+            <h3 className="text-[14px] font-semibold text-[var(--text)]">Recent audit activity</h3>
+            <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+              Latest entries from the SHA-256 hash-chained privacy_audit table.
+            </p>
+          </div>
+          <div className="flex items-center gap-4">
+            {overview && (
+              <InlineStatus tone={overview.audit_integrity_valid ? 'emerald' : 'red'} className="text-[12px]">
+                {overview.audit_integrity_valid ? 'Chain valid' : 'Chain mismatch'}
+              </InlineStatus>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('audit')}
+              className="inline-flex items-center gap-1 text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+            >
+              Full log
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="h-9 border-b border-[var(--border)] bg-[var(--surface-elevated)]">
+                {['Event', 'Actor', 'Time', 'Hash'].map((h) => (
+                  <th key={h} className="px-5 text-[12px] font-medium text-[var(--text-muted)] whitespace-nowrap">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {recentEvents.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-5 py-8 text-center text-[13px] text-[var(--text-muted)]">
+                    No audit events logged yet. Grant consent, scan data, or run a test export to populate the live ledger.
+                  </td>
+                </tr>
+              ) : (
+                recentEvents.map((ev) => (
+                  <tr
+                    key={ev.event_id}
+                    onClick={() => navigate('audit')}
+                    className="h-12 hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+                  >
+                    <td className="px-5 text-[13px] font-medium text-[var(--text)] whitespace-nowrap">{ev.event_type}</td>
+                    <td className="px-5 text-[13px] text-[var(--text-secondary)] whitespace-nowrap">{ev.actor}</td>
+                    <td className="px-5 text-[12.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">{formatDateTime(ev.timestamp)}</td>
+                    <td className="px-5 font-mono-code text-[12px] text-[var(--text-muted)] whitespace-nowrap">
+                      0x{truncateHash(ev.curr_hash, 4).replace('…', '...')}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+};
