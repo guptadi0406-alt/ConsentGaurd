@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List
@@ -14,6 +15,7 @@ from backend.services.audit_service import AuditService
 from backend.services.consent_service import ConsentService
 from backend.services.discovery_service import DiscoveryService
 from backend.utils.file_ops import (
+    FILE_MUTATION_LOCK,
     atomic_write_json,
     atomic_write_text,
     create_controlled_backup,
@@ -21,8 +23,9 @@ from backend.utils.file_ops import (
 )
 from backend.utils.hashing import anonymisation_token
 from backend.utils.validators import (
-    build_phone_regex,
+    build_subject_matchers,
     normalize_phone,
+    relative_storage_path,
     utc_now_iso,
     validate_actor,
     validate_safe_id,
@@ -48,10 +51,7 @@ class ErasureService:
         self.config = config
 
     def _rel(self, path: Path) -> str:
-        try:
-            return str(path.resolve().relative_to(self.config.base_dir.resolve()))
-        except ValueError:
-            return path.name
+        return relative_storage_path(path, self.config.base_dir)
 
     def _action_for_store(self, storage_type: str) -> str:
         return {
@@ -185,26 +185,27 @@ class ErasureService:
         anon_id = plan.get("anon_token") or f"anon_{anonymisation_token(uid)}"
 
         now = utc_now_iso()
-        self.db.execute(
-            "UPDATE erasure_requests SET status = 'EXECUTING', updated_at = ? WHERE id = ?",
-            (now, rid),
-        )
-        self._snapshot_files_for_demo_restore(rid)
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE erasure_requests SET status = 'EXECUTING', updated_at = ? WHERE id = ? AND status != 'EXECUTING'",
+                (now, rid),
+            )
+            if cur.rowcount == 0:
+                raise sqlite3.IntegrityError(f"Erasure request '{rid}' is already executing")
+        with FILE_MUTATION_LOCK:
+            self._snapshot_files_for_demo_restore(rid)
 
         tasks = self.db.query_all(
             "SELECT * FROM erasure_tasks WHERE request_id = ? ORDER BY id ASC", (rid,)
         )
 
         # Build matchers anchored strictly to original strong identifiers
-        uid_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(uid)}(?![A-Za-z0-9_])")
-        email_clean = (orig_email or "").strip().lower()
-        email_re = (
-            re.compile(rf"(?<![A-Za-z0-9._%+-]){re.escape(email_clean)}(?![A-Za-z0-9.-])", re.IGNORECASE)
-            if email_clean and not email_clean.endswith("@redacted.invalid")
-            else None
-        )
-        norm_phone = normalize_phone(orig_phone) if orig_phone and orig_phone != "REDACTED" else ""
-        phone_re = build_phone_regex(norm_phone) if len(norm_phone) >= 10 else None
+        matchers = build_subject_matchers(uid, orig_email, orig_phone)
+        uid_re = matchers["uid_re"]
+        email_clean = matchers["email"]
+        email_re = matchers["email_re"]
+        norm_phone = matchers["norm_phone"]
+        phone_re = matchers["phone_re"]
 
         for task in tasks:
             st = task["storage_type"]
@@ -294,103 +295,108 @@ class ErasureService:
                     detail = {"method": "Row-level delete matched strictly on email / normalized phone"}
 
                 elif st == "app_log":
-                    if self.config.app_log_path.exists():
-                        out_lines: List[str] = []
-                        with self.config.app_log_path.open("r", encoding="utf-8", errors="replace") as handle:
-                            for line in handle:
-                                if (
-                                    uid_re.search(line)
-                                    or (email_re and email_re.search(line))
-                                    or (phone_re and phone_re.search(line))
-                                ):
-                                    ts_prefix = line[:20] if len(line) >= 20 else ""
-                                    lvl_match = re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (\w+) (\w+)", line)
-                                    lvl = lvl_match.group(1) if lvl_match else "INFO"
-                                    ev = lvl_match.group(2) if lvl_match else "redacted_event"
-                                    out_lines.append(
-                                        f"{ts_prefix}{lvl} {ev} user=[REDACTED_USER] pii=[REDACTED_BY_ERASURE]\n"
-                                    )
-                                    anonymised += 1
-                                else:
-                                    out_lines.append(line)
-                        atomic_write_text(self.config.app_log_path, "".join(out_lines))
+                    with FILE_MUTATION_LOCK:
+                        if self.config.app_log_path.exists():
+                            out_lines: List[str] = []
+                            with self.config.app_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                                for line in handle:
+                                    if (
+                                        uid_re.search(line)
+                                        or (email_re and email_re.search(line))
+                                        or (phone_re and phone_re.search(line))
+                                    ):
+                                        ts_prefix = line[:20] if len(line) >= 20 else ""
+                                        lvl_match = re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (\w+) (\w+)", line)
+                                        lvl = lvl_match.group(1) if lvl_match else "INFO"
+                                        ev = lvl_match.group(2) if lvl_match else "redacted_event"
+                                        out_lines.append(
+                                            f"{ts_prefix}{lvl} {ev} user=[REDACTED_USER] pii=[REDACTED_BY_ERASURE]\n"
+                                        )
+                                        anonymised += 1
+                                    else:
+                                        out_lines.append(line)
+                            atomic_write_text(self.config.app_log_path, "".join(out_lines))
                     detail = {"method": "Atomic line-level PII redaction preserving unrelated log lines"}
 
                 elif st == "access_log":
-                    if self.config.access_log_path.exists():
-                        out_lines = []
-                        with self.config.access_log_path.open("r", encoding="utf-8", errors="replace") as handle:
-                            for line in handle:
-                                if uid_re.search(line):
-                                    out_lines.append(uid_re.sub(anon_id, line))
-                                    anonymised += 1
-                                else:
-                                    out_lines.append(line)
-                        atomic_write_text(self.config.access_log_path, "".join(out_lines))
+                    with FILE_MUTATION_LOCK:
+                        if self.config.access_log_path.exists():
+                            out_lines = []
+                            with self.config.access_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                                for line in handle:
+                                    if uid_re.search(line):
+                                        out_lines.append(uid_re.sub(anon_id, line))
+                                        anonymised += 1
+                                    else:
+                                        out_lines.append(line)
+                            atomic_write_text(self.config.access_log_path, "".join(out_lines))
                     detail = {"method": "Subject ID pseudonymised; staff audit trail retained"}
 
                 elif st == "cache":
-                    cache = safe_read_json(self.config.cache_path, default={})
-                    if isinstance(cache, dict):
-                        keys_to_drop = [
-                            k
-                            for k, v in cache.items()
-                            if k == uid
-                            or (
-                                isinstance(v, dict)
-                                and email_clean
-                                and (v.get("email") or "").strip().lower() == email_clean
-                            )
-                        ]
-                        for k in keys_to_drop:
-                            del cache[k]
-                            deleted += 1
-                        if deleted > 0:
-                            atomic_write_json(self.config.cache_path, cache)
+                    with FILE_MUTATION_LOCK:
+                        cache = safe_read_json(self.config.cache_path, default={})
+                        if isinstance(cache, dict):
+                            keys_to_drop = [
+                                k
+                                for k, v in cache.items()
+                                if k == uid
+                                or (
+                                    isinstance(v, dict)
+                                    and email_clean
+                                    and (v.get("email") or "").strip().lower() == email_clean
+                                )
+                            ]
+                            for k in keys_to_drop:
+                                del cache[k]
+                                deleted += 1
+                            if deleted > 0:
+                                atomic_write_json(self.config.cache_path, cache)
                     detail = {"method": "Customer key evicted atomically from session_cache.json"}
 
                 elif st == "analytics":
-                    if self.config.analytics_dir.exists():
-                        for path in sorted(self.config.analytics_dir.glob("*.json")):
-                            arr = safe_read_json(path, default=[])
-                            if not isinstance(arr, list):
-                                continue
-                            changed = False
-                            for ev in arr:
-                                if not isinstance(ev, dict):
+                    with FILE_MUTATION_LOCK:
+                        if self.config.analytics_dir.exists():
+                            for path in sorted(self.config.analytics_dir.glob("*.json")):
+                                arr = safe_read_json(path, default=[])
+                                if not isinstance(arr, list):
                                     continue
-                                if ev.get("user") == uid or (
-                                    norm_phone and normalize_phone(ev.get("phone_hash_hint")) == norm_phone
-                                ):
-                                    ev["user"] = anon_id
-                                    ev["phone_hash_hint"] = "REDACTED"
-                                    ev["city"] = "REDACTED"
-                                    anonymised += 1
-                                    changed = True
-                            if changed:
-                                atomic_write_json(path, arr)
+                                changed = False
+                                for ev in arr:
+                                    if not isinstance(ev, dict):
+                                        continue
+                                    if ev.get("user") == uid or (
+                                        norm_phone and normalize_phone(ev.get("phone_hash_hint")) == norm_phone
+                                    ):
+                                        ev["user"] = anon_id
+                                        ev["phone_hash_hint"] = "REDACTED"
+                                        ev["city"] = "REDACTED"
+                                        anonymised += 1
+                                        changed = True
+                                if changed:
+                                    atomic_write_json(path, arr)
                     detail = {"method": "Monthly analytics events pseudonymised in place"}
 
                 elif st == "exports":
-                    if self.config.exports_dir.exists():
-                        for path in sorted(self.config.exports_dir.glob("*.json")):
-                            arr = safe_read_json(path, default=[])
-                            if not isinstance(arr, list):
-                                continue
-                            changed = False
-                            for row in arr:
-                                if not isinstance(row, dict):
+                    with FILE_MUTATION_LOCK:
+                        if self.config.exports_dir.exists():
+                            for path in sorted(self.config.exports_dir.glob("*.json")):
+                                arr = safe_read_json(path, default=[])
+                                if not isinstance(arr, list):
                                     continue
-                                if row.get("user_id") == uid or (
-                                    norm_phone and normalize_phone(row.get("ship_phone")) == norm_phone
-                                ):
-                                    row["user_id"] = anon_id
-                                    row["ship_address"] = "REDACTED"
-                                    row["ship_phone"] = "REDACTED"
-                                    anonymised += 1
-                                    changed = True
-                            if changed:
-                                atomic_write_json(path, arr)
+                                changed = False
+                                for row in arr:
+                                    if not isinstance(row, dict):
+                                        continue
+                                    if row.get("user_id") == uid or (
+                                        norm_phone and normalize_phone(row.get("ship_phone")) == norm_phone
+                                    ):
+                                        row["user_id"] = anon_id
+                                        row["ship_address"] = "REDACTED"
+                                        row["ship_phone"] = "REDACTED"
+                                        anonymised += 1
+                                        changed = True
+                                if changed:
+                                    atomic_write_json(path, arr)
                     detail = {"method": "Exported order PII redacted; unrelated orders and totals preserved"}
 
                 else:

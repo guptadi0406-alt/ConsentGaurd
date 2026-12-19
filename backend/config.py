@@ -7,6 +7,32 @@ from pathlib import Path
 from typing import Tuple
 
 
+def _load_dotenv(env_path: Path) -> None:
+    """Minimal stdlib .env loader; existing OS environment variables always win."""
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        os.environ.setdefault(key, val)
+
+
 def _parse_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -74,6 +100,7 @@ class AppConfig:
         "privacy_admin",
         "security_admin",
         "staff",
+        "service",
     )
 
     # Optional API key (empty keeps local dev proxy plug-and-play)
@@ -96,6 +123,7 @@ class AppConfig:
         root = Path(base_dir).resolve() if base_dir else Path(
             os.environ.get("CONSENTGUARD_BASE_DIR", Path(__file__).resolve().parent.parent)
         ).resolve()
+        _load_dotenv(root / ".env")
         runtime_dir = Path(os.environ.get("CONSENTGUARD_RUNTIME_DIR", root / "backend" / "runtime")).resolve()
 
         return cls(

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Environment & local secrets
+.env
+.env.local
+frontend/.env
+frontend/.env.local
+
+# SQLite runtime journal files (do not commit live WAL/SHM)
+shop.db-shm
+shop.db-wal
+
+# ConsentGuard generated runtime artifacts
+backend/runtime/
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
+
+# OS files
+.DS_Store

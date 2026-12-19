@@ -54,6 +54,7 @@ PURPOSE_METADATA = {
 
 ALLOWED_SEED_TABLES = ("users", "orders", "tickets")
 ALLOWED_INCIDENT_STATUSES = ("DETECTED", "INVESTIGATING", "SCOPED", "CONTAINED", "RESOLVED")
+ALLOWED_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 ALLOWED_RETENTION_ACTIONS = ("DELETE", "ANONYMISE", "ARCHIVE_REVIEW", "MANUAL_REVIEW")
 
 _USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,40}$")
@@ -149,6 +150,32 @@ def validate_positive_int(value: Any, field_name: str, *, allow_zero: bool = Fal
     return num
 
 
+def validate_severity(severity: Any) -> str:
+    if not isinstance(severity, str):
+        raise ValidationError("severity must be a string")
+    val = severity.strip().upper()
+    if val not in ALLOWED_SEVERITIES:
+        raise ValidationError(f"Invalid severity '{val}'. Allowed: {', '.join(ALLOWED_SEVERITIES)}")
+    return val
+
+
+def parse_bool(value: Any, field_name: str = "value", *, default: bool = False) -> bool:
+    """Strictly parse JSON booleans and common string forms without truthy 'false' bugs."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+    raise ValidationError(f"{field_name} must be a boolean")
+
+
 def validate_non_empty_str(value: Any, field_name: str, max_len: int = 200) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{field_name} must be a string")
@@ -222,6 +249,49 @@ def calculate_age(dob_iso: str | None, ref_date: dt.date | None = None) -> int |
         return None
     today = ref_date or dt.date.today()
     return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+
+
+def minor_dob_cutoff(ref_date: dt.date | None = None) -> str:
+    """Return ISO YYYY-MM-DD cutoff where dob > cutoff means strictly under 18."""
+    today = ref_date or dt.date.today()
+    try:
+        cutoff = today.replace(year=today.year - 18)
+    except ValueError:
+        cutoff = today.replace(year=today.year - 18, day=28)
+    return cutoff.isoformat()
+
+
+def relative_storage_path(path: Path, base_dir: Path) -> str:
+    """Return path relative to base_dir when possible, otherwise filename."""
+    try:
+        return str(path.resolve().relative_to(base_dir.resolve()))
+    except ValueError:
+        return path.name
+
+
+def build_subject_matchers(
+    user_id: str,
+    email: str | None = None,
+    phone: str | None = None,
+) -> dict[str, Any]:
+    """Build boundary-safe regex matchers shared by discovery and erasure."""
+    uid_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(user_id)}(?![A-Za-z0-9_])")
+    clean_email = (email or "").strip().lower()
+    email_re = (
+        re.compile(rf"(?<![A-Za-z0-9._%+-]){re.escape(clean_email)}(?![A-Za-z0-9.-])", re.IGNORECASE)
+        if clean_email and not clean_email.endswith("@redacted.invalid")
+        else None
+    )
+    norm_phone = normalize_phone(phone) if phone and phone != "REDACTED" else ""
+    phone_re = build_phone_regex(norm_phone) if len(norm_phone) >= 10 else None
+    return {
+        "user_id": user_id,
+        "uid_re": uid_re,
+        "email": clean_email,
+        "email_re": email_re,
+        "norm_phone": norm_phone,
+        "phone_re": phone_re,
+    }
 
 
 def utc_now_iso() -> str:

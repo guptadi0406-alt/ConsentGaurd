@@ -5,6 +5,7 @@ from typing import Any, Dict
 
 from backend.database.db import Database
 from backend.services.audit_service import AuditService
+from backend.utils.validators import minor_dob_cutoff
 from backend.services.breach_detection import BreachDetectionService
 from backend.services.consent_service import ConsentService
 from backend.services.discovery_service import DiscoveryService
@@ -61,7 +62,7 @@ class DashboardService:
     def overview(self) -> Dict[str, Any]:
         total_customers = int((self.db.query_one("SELECT COUNT(*) AS c FROM users") or {"c": 0})["c"])
         minors = int(
-            (self.db.query_one("SELECT COUNT(*) AS c FROM users WHERE dob > '2008-12-20'") or {"c": 0})["c"]
+            (self.db.query_one("SELECT COUNT(*) AS c FROM users WHERE dob > ?", (minor_dob_cutoff(),)) or {"c": 0})["c"]
         )
         c_stats = self.consent_stats()
         e_stats = self.erasure_stats()

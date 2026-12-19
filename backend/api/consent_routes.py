@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from backend.api.router import HttpRequest, HttpResponse, ServiceContainer
+from backend.utils.validators import parse_bool
 
 
 def get_consent(ctx: ServiceContainer, _req: HttpRequest, parts: tuple[str, ...]) -> HttpResponse:
@@ -17,7 +18,7 @@ def post_grant(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str, ...])
         reason=body.get("reason"),
         data_fields=body.get("data_fields"),
         consent_version=body.get("consent_version"),
-        parental_consent_verified=bool(body.get("parental_consent_verified", False)),
+        parental_consent_verified=parse_bool(body.get("parental_consent_verified"), "parental_consent_verified", default=False),
     )
     return HttpResponse.ok(rec, "Consent granted")
 

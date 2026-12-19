@@ -42,17 +42,28 @@ class CertificateService:
             )
 
         existing = self.db.query_one("SELECT * FROM erasure_certificates WHERE request_id = ?", (rid,))
+        verification_now = req["verification"] or {}
         if existing and existing.get("pdf_path") and Path(existing["pdf_path"]).exists():
-            return {
-                "id": existing["id"],
-                "request_id": existing["request_id"],
-                "user_id": existing["user_id"],
-                "issued_at": existing["issued_at"],
-                "verification_status": existing["verification_status"],
-                "integrity_hash": existing["integrity_hash"],
-                "pdf_path": existing["pdf_path"],
-                "payload": json.loads(existing["payload_json"]),
-            }
+            try:
+                existing_payload = json.loads(existing["payload_json"])
+            except json.JSONDecodeError:
+                existing_payload = {}
+            is_fresh = (
+                existing["verification_status"] == verification_now.get("verification_status")
+                and existing_payload.get("request_status") == req["status"]
+                and existing_payload.get("completed_at") == req["completed_at"]
+            )
+            if is_fresh:
+                return {
+                    "id": existing["id"],
+                    "request_id": existing["request_id"],
+                    "user_id": existing["user_id"],
+                    "issued_at": existing["issued_at"],
+                    "verification_status": existing["verification_status"],
+                    "integrity_hash": existing["integrity_hash"],
+                    "pdf_path": existing["pdf_path"],
+                    "payload": existing_payload,
+                }
 
         cert_id = existing["id"] if existing else f"CERT-{uuid.uuid4().hex[:10].upper()}"
         issued_at = utc_now_iso()

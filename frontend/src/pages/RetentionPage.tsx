@@ -24,7 +24,10 @@ import {
 } from '../components/ui/Primitives';
 import { Modal } from '../components/ui/Modal';
 
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
 export const RetentionPage: React.FC = () => {
+  const asOfDate = todayIso();
   const { bumpRefresh, pushToast } = useApp();
   const [tab, setTab] = useState<'policies' | 'expiring' | 'history'>('policies');
   const [policies, setPolicies] = useState<BackendRetentionPolicy[]>([]);
@@ -46,7 +49,7 @@ export const RetentionPage: React.FC = () => {
     setLoading(true);
     const [pRes, eRes, hRes] = await Promise.all([
       fetchRetentionPolicies(),
-      fetchRetentionExpiring('2026-12-20'),
+      fetchRetentionExpiring(asOfDate),
       fetchRetentionHistory(),
     ]);
     setLoading(false);
@@ -96,7 +99,7 @@ export const RetentionPage: React.FC = () => {
 
   const handleRun = async (dryRun: boolean) => {
     setRunning(true);
-    const res = await runRetentionPolicies({ as_of: '2026-12-20', dry_run: dryRun });
+    const res = await runRetentionPolicies({ as_of: asOfDate, dry_run: dryRun });
     setRunning(false);
     if (!res.ok) {
       pushToast({ title: 'Retention run failed', description: res.error ?? 'Error', tone: 'error' });
@@ -130,7 +133,7 @@ export const RetentionPage: React.FC = () => {
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
         <MetricCard label="Policies" value={policies.length} />
-        <MetricCard label="Expired records" value={expiring?.total_expired_records ?? 0} hint="As of 2026-12-20" />
+        <MetricCard label="Expired records" value={expiring?.total_expired_records ?? 0} hint={`As of ${asOfDate}`} />
         <MetricCard label="Upcoming notices" value={expiring?.total_upcoming_records ?? 0} hint="Not sent externally" />
         <MetricCard label="History events" value={history.length} />
       </div>

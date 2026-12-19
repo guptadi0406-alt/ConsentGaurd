@@ -131,17 +131,27 @@ class BreachDetectionService:
                 }
             )
 
-        # RULE-04: Repeated suspicious access within rolling window
-        now_dt = dt.datetime.now(dt.timezone.utc)
+        # RULE-04: Repeated suspicious access within rolling window anchored to event time
+        raw_ts = event.get("created_at") or ""
+        try:
+            event_dt = dt.datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if event_dt.tzinfo is None:
+                event_dt = event_dt.replace(tzinfo=dt.timezone.utc)
+        except ValueError:
+            event_dt = dt.datetime.now(dt.timezone.utc)
         cutoff_iso = (
-            (now_dt - dt.timedelta(minutes=self.config.repeated_access_window_minutes))
+            (event_dt - dt.timedelta(minutes=self.config.repeated_access_window_minutes))
             .replace(microsecond=0)
             .isoformat()
             .replace("+00:00", "Z")
         )
+        event_iso = event_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         recent_row = self.db.query_one(
-            "SELECT COUNT(*) AS c FROM access_events WHERE actor_id = ? AND created_at >= ?",
-            (actor, cutoff_iso),
+            """
+            SELECT COUNT(*) AS c FROM access_events
+            WHERE actor_id = ? AND created_at >= ? AND created_at <= ? AND outcome != 'BLOCKED_CONSENT'
+            """,
+            (actor, cutoff_iso, event_iso),
         )
         recent_count = int(recent_row["c"]) if recent_row else 0
         if recent_count >= self.config.repeated_access_threshold:
@@ -230,7 +240,33 @@ class BreachDetectionService:
                     cids = sorted({r["user_id"] for r in self.db.query_all("SELECT user_id FROM tickets")})
                     fields = ["ticket_id", "user_id", "subject", "message"]
 
-                iso_ts = ts_str.replace(" ", "T") + "Z"
+                # Convert local wall-clock timestamp written by time.strftime() to UTC ISO
+                local_dt = dt.datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").astimezone()
+                utc_dt = local_dt.astimezone(dt.timezone.utc).replace(microsecond=0)
+                iso_ts = utc_dt.isoformat().replace("+00:00", "Z")
+
+                # Deduplicate against live access_events already captured for the same export
+                existing_exports = self.db.query_all(
+                    """
+                    SELECT created_at FROM access_events
+                    WHERE actor_id = ? AND resource = ? AND records_accessed = ? AND action = 'EXPORT_TABLE'
+                    """,
+                    (actor, resource, row_count),
+                )
+                is_dup = False
+                for ex in existing_exports:
+                    try:
+                        ex_dt = dt.datetime.fromisoformat((ex["created_at"] or "").replace("Z", "+00:00"))
+                        if ex_dt.tzinfo is None:
+                            ex_dt = ex_dt.replace(tzinfo=dt.timezone.utc)
+                        if abs((ex_dt - utc_dt).total_seconds()) <= 5:
+                            is_dup = True
+                            break
+                    except ValueError:
+                        continue
+                if is_dup:
+                    continue
+
                 self.db.execute(
                     """
                     INSERT INTO access_events

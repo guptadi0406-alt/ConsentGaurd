@@ -292,6 +292,8 @@ def make_handler_class(ctx: ServiceContainer) -> type[BaseHTTPRequestHandler]:
             except Exception:
                 # Never leak stack traces or PII in error payloads
                 self._send(HttpResponse.err(500, "Internal server error", code="INTERNAL_ERROR"))
+            finally:
+                ctx.db.close_thread_connection()
 
         def do_OPTIONS(self) -> None:
             origin = (self.headers.get("Origin") or "").rstrip("/")

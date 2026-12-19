@@ -419,6 +419,11 @@ function headersToObj(h: Headers): Record<string, string> {
   return out;
 }
 
+function authHeaders(): Record<string, string> {
+  const key = import.meta.env.VITE_CONSENTGUARD_API_KEY;
+  return key ? { 'X-API-Key': key } : {};
+}
+
 async function rawFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   const start = performance.now();
   try {
@@ -426,6 +431,7 @@ async function rawFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T
       ...init,
       headers: {
         Accept: 'application/json',
+        ...authHeaders(),
         ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
         ...(init?.headers ?? {}),
       },
@@ -492,6 +498,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T
       ...init,
       headers: {
         Accept: 'application/json',
+        ...authHeaders(),
         ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
         ...(init?.headers ?? {}),
       },
@@ -622,6 +629,8 @@ export const fetchDiscoverySummary = () => apiFetch<BackendStorageStats>('/api/p
 
 export const fetchUserLineage = (userId: string) =>
   apiFetch<BackendLineageResult>(`/api/privacy/lineage/${encodeURIComponent(userId)}`);
+export const fetchLineageSummary = () =>
+  apiFetch<Record<string, unknown>>('/api/privacy/lineage/summary');
 export const refreshUserLineage = (userId: string) =>
   apiFetch<BackendLineageResult>(`/api/privacy/lineage/refresh/${encodeURIComponent(userId)}`, {
     method: 'POST',
@@ -675,6 +684,23 @@ export const deleteRetentionPolicy = (policyId: string) =>
   apiFetch<{ deleted: boolean; policy_id: string }>(
     `/api/privacy/retention/policies/${encodeURIComponent(policyId)}`,
     { method: 'DELETE', headers: { 'X-Actor-Id': 'dpo_ui' } }
+  );
+export const updateRetentionPolicy = (
+  policyId: string,
+  body: Partial<{
+    name: string;
+    data_category: string;
+    storage_type: string;
+    storage_location: string;
+    retention_days: number;
+    advance_notice_days: number;
+    action: string;
+    active: boolean;
+  }>
+) =>
+  apiFetch<BackendRetentionPolicy>(
+    `/api/privacy/retention/policies/${encodeURIComponent(policyId)}`,
+    { method: 'PUT', headers: { 'X-Actor-Id': 'dpo_ui' }, body: JSON.stringify(body) }
   );
 export const fetchRetentionExpiring = (asOf?: string) =>
   apiFetch<BackendRetentionExpiring>(
@@ -744,6 +770,8 @@ export const verifyAuditChainApi = () =>
 /* ---------------- Dashboard Aggregates ---------------- */
 export const fetchDashboardOverview = () => apiFetch<BackendDashboardOverview>('/api/privacy/dashboard/overview');
 export const fetchDashboardConsentStats = () => apiFetch<BackendConsentSummary>('/api/privacy/dashboard/consent-stats');
+export const fetchDashboardErasureStats = () => apiFetch<Record<string, unknown>>('/api/privacy/dashboard/erasure-stats');
+export const fetchDashboardBreachStats = () => apiFetch<BackendBreachSummary>('/api/privacy/dashboard/breach-stats');
 export const fetchDashboardStorageStats = () => apiFetch<BackendStorageStats>('/api/privacy/dashboard/storage-stats');
 export const fetchDashboardRecentActivity = (limit = 10) =>
   apiFetch<BackendAuditEvent[]>(`/api/privacy/dashboard/recent-activity?limit=${limit}`);

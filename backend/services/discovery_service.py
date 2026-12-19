@@ -16,8 +16,9 @@ from backend.database.db import Database
 from backend.services.audit_service import AuditService
 from backend.utils.file_ops import safe_read_json
 from backend.utils.validators import (
-    build_phone_regex,
+    build_subject_matchers,
     normalize_phone,
+    relative_storage_path,
     utc_now_iso,
     validate_user_id,
 )
@@ -70,35 +71,30 @@ class DiscoveryService:
         self.audit = audit
         self.config = config
 
+    def _canonical_stores(self) -> List[tuple[str, str]]:
+        return [
+            ("sqlite_users", "shop.db:users"),
+            ("sqlite_orders", "shop.db:orders"),
+            ("sqlite_tickets", "shop.db:tickets"),
+            ("sqlite_marketing", "shop.db:marketing_list"),
+            ("app_log", self._rel(self.config.app_log_path)),
+            ("access_log", self._rel(self.config.access_log_path)),
+            ("cache", self._rel(self.config.cache_path)),
+            ("analytics", self._rel(self.config.analytics_dir)),
+            ("exports", self._rel(self.config.exports_dir)),
+            ("backups", self._rel(self.config.backups_dir)),
+        ]
+
     def _build_matchers(
         self,
         user_id: str,
         email: str | None = None,
         phone: str | None = None,
     ) -> Dict[str, Any]:
-        uid_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(user_id)}(?![A-Za-z0-9_])")
-        clean_email = (email or "").strip().lower()
-        email_re = (
-            re.compile(rf"(?<![A-Za-z0-9._%+-]){re.escape(clean_email)}(?![A-Za-z0-9.-])", re.IGNORECASE)
-            if clean_email and not clean_email.endswith("@redacted.invalid")
-            else None
-        )
-        norm_phone = normalize_phone(phone) if phone and phone != "REDACTED" else ""
-        phone_re = build_phone_regex(norm_phone) if len(norm_phone) >= 10 else None
-        return {
-            "user_id": user_id,
-            "uid_re": uid_re,
-            "email": clean_email,
-            "email_re": email_re,
-            "norm_phone": norm_phone,
-            "phone_re": phone_re,
-        }
+        return build_subject_matchers(user_id, email, phone)
 
     def _rel(self, path: Path) -> str:
-        try:
-            return str(path.resolve().relative_to(self.config.base_dir.resolve()))
-        except ValueError:
-            return path.name
+        return relative_storage_path(path, self.config.base_dir)
 
     def scan_user(
         self,
@@ -349,18 +345,7 @@ class DiscoveryService:
 
         # Ensure every canonical storage type is represented (with 0 matches if absent)
         summary_list: List[Dict[str, Any]] = []
-        all_types = (
-            ("sqlite_users", "shop.db:users"),
-            ("sqlite_orders", "shop.db:orders"),
-            ("sqlite_tickets", "shop.db:tickets"),
-            ("sqlite_marketing", "shop.db:marketing_list"),
-            ("app_log", self._rel(self.config.app_log_path)),
-            ("access_log", self._rel(self.config.access_log_path)),
-            ("cache", self._rel(self.config.cache_path)),
-            ("analytics", self._rel(self.config.analytics_dir)),
-            ("exports", self._rel(self.config.exports_dir)),
-            ("backups", self._rel(self.config.backups_dir)),
-        )
+        all_types = self._canonical_stores()
         total_records = 0
         for stype, default_loc in all_types:
             if stype in storage_summary:
@@ -463,22 +448,37 @@ class DiscoveryService:
             )
             b["records"].add(r["record_ref"])
             b["fields"].add(r["data_field"])
-        summary_list = [
-            {
-                "storage_type": v["storage_type"],
-                "storage_location": v["storage_location"],
-                "records_matched": len(v["records"]),
-                "fields": sorted(v["fields"]),
-                "purpose": v["purpose"],
-                "erasure_capability": v["erasure_capability"],
-                "sample_refs": sorted(v["records"])[:10],
-            }
-            for v in by_type.values()
-        ]
+        summary_list: List[Dict[str, Any]] = []
+        for stype, default_loc in self._canonical_stores():
+            if stype in by_type:
+                v = by_type[stype]
+                summary_list.append(
+                    {
+                        "storage_type": v["storage_type"],
+                        "storage_location": v["storage_location"],
+                        "records_matched": len(v["records"]),
+                        "fields": sorted(v["fields"]),
+                        "purpose": v["purpose"],
+                        "erasure_capability": v["erasure_capability"],
+                        "sample_refs": sorted(v["records"])[:10],
+                    }
+                )
+            else:
+                summary_list.append(
+                    {
+                        "storage_type": stype,
+                        "storage_location": default_loc,
+                        "records_matched": 0,
+                        "fields": [],
+                        "purpose": PURPOSE_BY_TYPE[stype],
+                        "erasure_capability": ERASURE_CAPABILITY_BY_TYPE[stype],
+                        "sample_refs": [],
+                    }
+                )
         return {
             "user_id": uid,
             "last_scanned_at": rows[0]["last_scanned_at"],
-            "storage_layers_matched": len(summary_list),
+            "storage_layers_matched": sum(1 for s in summary_list if s["records_matched"] > 0),
             "total_records_matched": sum(s["records_matched"] for s in summary_list),
             "total_field_findings": len(rows),
             "storage_summary": summary_list,
@@ -503,14 +503,22 @@ class DiscoveryService:
         cache_obj = safe_read_json(self.config.cache_path, default={})
         cache_cnt = len(cache_obj) if isinstance(cache_obj, dict) else 0
 
+        def _count_json_list_rows(files: List[Path]) -> int:
+            total = 0
+            for p in files:
+                parsed = safe_read_json(p, default=[])
+                if isinstance(parsed, list):
+                    total += len(parsed)
+            return total
+
         an_files = sorted(self.config.analytics_dir.glob("*.json")) if self.config.analytics_dir.exists() else []
-        an_events = sum(len(safe_read_json(p, default=[])) for p in an_files if isinstance(safe_read_json(p, default=[]), list))
+        an_events = _count_json_list_rows(an_files)
 
         exp_files = sorted(self.config.exports_dir.glob("*.json")) if self.config.exports_dir.exists() else []
-        exp_rows = sum(len(safe_read_json(p, default=[])) for p in exp_files if isinstance(safe_read_json(p, default=[]), list))
+        exp_rows = _count_json_list_rows(exp_files)
 
         bak_files = sorted(self.config.backups_dir.glob("*.json")) if self.config.backups_dir.exists() else []
-        bak_rows = sum(len(safe_read_json(p, default=[])) for p in bak_files if isinstance(safe_read_json(p, default=[]), list))
+        bak_rows = _count_json_list_rows(bak_files)
 
         scanned_users = int(
             (self.db.query_one("SELECT COUNT(DISTINCT user_id) AS c FROM data_lineage") or {"c": 0})["c"]

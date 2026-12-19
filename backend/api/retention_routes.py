@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from backend.api.router import HttpRequest, HttpResponse, ServiceContainer
+from backend.utils.validators import parse_bool
 
 
 def get_policies(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
@@ -32,7 +33,7 @@ def post_run(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str, ...]) -
     res = ctx.retention.run_policies(
         policy_id=body.get("policy_id"),
         as_of_date=body.get("as_of"),
-        dry_run=bool(body.get("dry_run", False)),
+        dry_run=parse_bool(body.get("dry_run"), "dry_run", default=False),
         actor=req.actor("dpo"),
     )
     return HttpResponse.ok(res, "Retention run completed")

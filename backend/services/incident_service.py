@@ -12,6 +12,7 @@ from backend.utils.validators import (
     validate_actor,
     validate_incident_status,
     validate_safe_id,
+    validate_severity,
 )
 
 
@@ -134,7 +135,7 @@ class IncidentService:
             params.append(validate_incident_status(status))
         if severity:
             where.append("severity = ?")
-            params.append(severity.strip().upper())
+            params.append(validate_severity(severity))
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         total = int((self.db.query_one(f"SELECT COUNT(*) AS c FROM security_incidents {clause}", params) or {"c": 0})["c"])
         offset = (page - 1) * limit
@@ -159,7 +160,7 @@ class IncidentService:
         target = validate_incident_status(new_status)
         curr = self.get_incident(iid)
         now = utc_now_iso()
-        resolved_at = now if target == "RESOLVED" else curr["resolved_at"]
+        resolved_at = now if target == "RESOLVED" else None
 
         self.db.execute(
             "UPDATE security_incidents SET status = ?, updated_at = ?, resolved_at = ? WHERE id = ?",

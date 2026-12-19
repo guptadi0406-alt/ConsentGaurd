@@ -10,8 +10,9 @@ from typing import Any, Dict, List
 from backend.config import AppConfig
 from backend.database.db import Database
 from backend.services.audit_service import AuditService
-from backend.utils.file_ops import atomic_write_json, safe_read_json
+from backend.utils.file_ops import FILE_MUTATION_LOCK, atomic_write_json, safe_read_json
 from backend.utils.validators import (
+    parse_bool,
     utc_now_iso,
     validate_actor,
     validate_non_empty_str,
@@ -69,7 +70,7 @@ class RetentionService:
             data.get("advance_notice_days", 7), "advance_notice_days", allow_zero=True
         )
         action = validate_retention_action(data.get("action", "ANONYMISE"))
-        active = 1 if data.get("active", True) else 0
+        active = 1 if parse_bool(data.get("active"), "active", default=True) else 0
 
         pid = data.get("id")
         policy_id = validate_safe_id(pid, "policy_id") if pid else f"RET-{uuid.uuid4().hex[:8].upper()}"
@@ -128,7 +129,7 @@ class RetentionService:
             data.get("advance_notice_days", curr["advance_notice_days"]), "advance_notice_days", allow_zero=True
         )
         action = validate_retention_action(data.get("action", curr["action"]))
-        active = 1 if data.get("active", curr["active"]) else 0
+        active = 1 if parse_bool(data.get("active"), "active", default=bool(curr["active"])) else 0
         now = utc_now_iso()
 
         self.db.execute(
@@ -327,8 +328,8 @@ class RetentionService:
             st = p["storage_type"]
             action = p["action"]
 
-            # 1. Generate advance notice event (explicitly NOT delivered externally)
-            if scan["upcoming_notice_records"] > 0:
+            # 1. Generate advance notice event only on live runs (dry_run must stay read-only)
+            if not dry_run and scan["upcoming_notice_records"] > 0:
                 self._record_event(
                     policy_id=p["id"],
                     event_type="ADVANCE_NOTICE_GENERATED",
@@ -385,48 +386,51 @@ class RetentionService:
                     outcome = "COMPLETED"
                     note = "Expired order shipping PII anonymised; amounts retained."
                 elif st == "analytics":
-                    if self.config.analytics_dir.exists():
-                        for path in sorted(self.config.analytics_dir.glob("*.json")):
-                            arr = safe_read_json(path, default=[])
-                            if not isinstance(arr, list):
-                                continue
-                            changed = False
-                            for ev in arr:
-                                d = _parse_iso_date(ev.get("ts"))
-                                if d and d <= cutoff and ev.get("phone_hash_hint") != "REDACTED":
-                                    ev["user"] = "anon_retention"
-                                    ev["phone_hash_hint"] = "REDACTED"
-                                    ev["city"] = "REDACTED"
-                                    affected += 1
-                                    changed = True
-                            if changed:
-                                atomic_write_json(path, arr)
+                    with FILE_MUTATION_LOCK:
+                        if self.config.analytics_dir.exists():
+                            for path in sorted(self.config.analytics_dir.glob("*.json")):
+                                arr = safe_read_json(path, default=[])
+                                if not isinstance(arr, list):
+                                    continue
+                                changed = False
+                                for ev in arr:
+                                    d = _parse_iso_date(ev.get("ts"))
+                                    if d and d <= cutoff and ev.get("phone_hash_hint") != "REDACTED":
+                                        ev["user"] = "anon_retention"
+                                        ev["phone_hash_hint"] = "REDACTED"
+                                        ev["city"] = "REDACTED"
+                                        affected += 1
+                                        changed = True
+                                if changed:
+                                    atomic_write_json(path, arr)
                     outcome = "COMPLETED"
                     note = "Expired analytics events pseudonymised."
                 elif st == "exports":
-                    if self.config.exports_dir.exists():
-                        for path in sorted(self.config.exports_dir.glob("*.json")):
-                            arr = safe_read_json(path, default=[])
-                            if not isinstance(arr, list):
-                                continue
-                            changed = False
-                            for row in arr:
-                                d = _parse_iso_date(row.get("created_at"))
-                                if d and d <= cutoff and row.get("ship_phone") != "REDACTED":
-                                    row["user_id"] = "anon_retention"
-                                    row["ship_address"] = "REDACTED"
-                                    row["ship_phone"] = "REDACTED"
-                                    affected += 1
-                                    changed = True
-                            if changed:
-                                atomic_write_json(path, arr)
+                    with FILE_MUTATION_LOCK:
+                        if self.config.exports_dir.exists():
+                            for path in sorted(self.config.exports_dir.glob("*.json")):
+                                arr = safe_read_json(path, default=[])
+                                if not isinstance(arr, list):
+                                    continue
+                                changed = False
+                                for row in arr:
+                                    d = _parse_iso_date(row.get("created_at"))
+                                    if d and d <= cutoff and row.get("ship_phone") != "REDACTED":
+                                        row["user_id"] = "anon_retention"
+                                        row["ship_address"] = "REDACTED"
+                                        row["ship_phone"] = "REDACTED"
+                                        affected += 1
+                                        changed = True
+                                if changed:
+                                    atomic_write_json(path, arr)
                     outcome = "COMPLETED"
                     note = "Expired export rows anonymised."
                 elif st == "cache" and int(p["retention_days"]) == 0:
-                    cache = safe_read_json(self.config.cache_path, default={})
-                    if isinstance(cache, dict) and cache:
-                        affected = len(cache)
-                        atomic_write_json(self.config.cache_path, {})
+                    with FILE_MUTATION_LOCK:
+                        cache = safe_read_json(self.config.cache_path, default={})
+                        if isinstance(cache, dict) and cache:
+                            affected = len(cache)
+                            atomic_write_json(self.config.cache_path, {})
                     outcome = "COMPLETED"
                     note = "Expired session cache cleared."
                 elif st == "sqlite_marketing" and int(p["retention_days"]) == 0:

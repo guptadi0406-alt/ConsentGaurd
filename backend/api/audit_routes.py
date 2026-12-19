@@ -20,6 +20,15 @@ def get_summary(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...
 
 def post_verify(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
     res = ctx.audit.verify_chain()
-    status = 200 if res["valid"] else 409
-    msg = "Audit chain integrity verified" if res["valid"] else "Audit chain tampering detected"
-    return HttpResponse.ok(res, msg, status=status)
+    if res["valid"]:
+        return HttpResponse.ok(res, "Audit chain integrity verified", status=200)
+    msg = "Audit chain tampering detected"
+    return HttpResponse.json_raw(
+        409,
+        {
+            "success": False,
+            "data": res,
+            "error": {"code": "AUDIT_CHAIN_TAMPERED", "message": msg},
+            "message": msg,
+        },
+    )

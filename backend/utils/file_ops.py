@@ -5,8 +5,12 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
+
+# Shared process-wide lock serialising flat-log appends and atomic rewrites
+FILE_MUTATION_LOCK = threading.RLock()
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:

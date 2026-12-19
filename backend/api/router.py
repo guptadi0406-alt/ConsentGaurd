@@ -8,7 +8,6 @@ from typing import Any, Callable, Dict, List, Tuple
 from backend.config import AppConfig
 from backend.database.db import Database
 from backend.middleware.access_monitor import AccessMonitor
-from backend.middleware.audit_middleware import AuditMiddleware
 from backend.middleware.consent_middleware import ConsentMiddleware
 from backend.services.audit_service import AuditService
 from backend.services.breach_detection import BreachDetectionService
@@ -113,7 +112,6 @@ class ServiceContainer:
         self.config = config
         self.db = db
         self.audit = AuditService(db)
-        self.audit_mw = AuditMiddleware(self.audit)
         self.consents = ConsentService(db, self.audit, config)
         self.consent_mw = ConsentMiddleware(self.consents, self.audit)
         self.discovery = DiscoveryService(db, self.audit, config)

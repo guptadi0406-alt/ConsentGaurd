@@ -5,14 +5,16 @@ import time
 from typing import Any, Dict, List
 
 from backend.api.router import HttpRequest, HttpResponse, ServiceContainer
+from backend.utils.file_ops import FILE_MUTATION_LOCK
 from backend.utils.responses import mask_email, mask_phone, parse_pagination
-from backend.utils.validators import calculate_age, validate_seed_table, validate_user_id
+from backend.utils.validators import calculate_age, minor_dob_cutoff, validate_seed_table, validate_user_id
 
 
 def _append_legacy_log(path, line: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    with FILE_MUTATION_LOCK:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
 
 
 def get_seed_user(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...]) -> HttpResponse:
@@ -158,7 +160,8 @@ def list_privacy_customers(ctx: ServiceContainer, req: HttpRequest, _parts: tupl
         where.append("(id LIKE ? OR name LIKE ? OR email LIKE ? OR city LIKE ?)")
         params.extend([like, like, like, like])
     if minor_only:
-        where.append("dob > '2008-12-20'")
+        where.append("dob > ?")
+        params.append(minor_dob_cutoff())
 
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     total = int((ctx.db.query_one(f"SELECT COUNT(*) AS c FROM users {clause}", params) or {"c": 0})["c"])
