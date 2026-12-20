@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { LiveApiState, NavRoute, NotificationItem, ToastMessage } from '../types';
+import { subscribeArchitectureTraces, type ArchitectureTrace } from '../lib/architectureBus';
 import {
   fetchCustomers,
   fetchDashboardOverview,
@@ -71,6 +72,10 @@ interface AppContextValue {
 
   revealPII: boolean;
   setRevealPII: (v: boolean) => void;
+
+  archDrawerOpen: boolean;
+  setArchDrawerOpen: (open: boolean) => void;
+  archTraces: ArchitectureTrace[];
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -101,6 +106,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => new Set());
   const [selectedCustomerId, setSelectedCustomerId] = useState('user_402');
   const [revealPII, setRevealPII] = useState(false);
+  const [archDrawerOpen, setArchDrawerOpen] = useState(false);
+  const [archTraces, setArchTraces] = useState<ArchitectureTrace[]>([]);
+
+  useEffect(() => {
+    return subscribeArchitectureTraces(setArchTraces);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -275,6 +286,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedCustomerId,
       revealPII,
       setRevealPII,
+      archDrawerOpen,
+      setArchDrawerOpen,
+      archTraces,
     }),
     [
       routeState,
@@ -297,6 +311,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markAllNotificationsRead,
       selectedCustomerId,
       revealPII,
+      archDrawerOpen,
+      archTraces,
     ]
   );
 

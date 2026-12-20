@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, Download, RefreshCw } from 'lucide-react';
+import { Activity, ArrowRight, CheckCircle2, Download, GitBranch, RefreshCw, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchDashboardConsentStats,
@@ -22,7 +22,7 @@ import {
 } from '../components/ui/Primitives';
 
 export const OverviewPage: React.FC = () => {
-  const { navigate, refreshVersion, bumpRefresh, pushToast, liveApi } = useApp();
+  const { navigate, refreshVersion, bumpRefresh, pushToast, liveApi, setArchDrawerOpen } = useApp();
 
   const [overview, setOverview] = useState<BackendDashboardOverview | null>(null);
   const [consentStats, setConsentStats] = useState<BackendConsentSummary | null>(null);
@@ -153,6 +153,117 @@ export const OverviewPage: React.FC = () => {
           </Button>
         </div>
       )}
+
+      {/* Compliance Posture & Judge Demo Flow */}
+      <Card className="mb-5 overflow-hidden bg-gradient-to-br from-[var(--surface)] via-[var(--surface)] to-[var(--accent-soft)]/35">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="flex items-center gap-4">
+            {/* SVG Consent Ring Gauge */}
+            <div className="relative w-16 h-16 shrink-0 flex items-center justify-center">
+              <svg viewBox="0 0 64 64" className="w-16 h-16 -rotate-90">
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="26"
+                  fill="none"
+                  stroke="var(--inset)"
+                  strokeWidth="6"
+                />
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="26"
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="6"
+                  strokeLinecap="round"
+                  strokeDasharray={`${(Math.min(100, Math.max(0, grantedPct)) / 100) * 163.36} 163.36`}
+                  className="transition-all duration-500"
+                />
+              </svg>
+              <span className="absolute text-[13px] font-semibold tabular-nums text-[var(--text)]">
+                {hasConsentRecords ? `${grantedPct.toFixed(0)}%` : '—'}
+              </span>
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] cg-pulse-ring" />
+                  DPDP Governance Active
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setArchDrawerOpen(true)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] transition-colors cursor-pointer"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  Inspect Live Architecture Flow
+                </button>
+              </div>
+              <h2 className="text-[15px] font-semibold text-[var(--text)] mt-1">
+                End-to-End Privacy Lifecycle
+              </h2>
+              <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
+                {u402Discovery
+                  ? `user_402 currently spans ${u402Discovery.total_records_matched} records across ${u402Discovery.storage_layers_matched} storage layers.`
+                  : 'Real-time discovery, consent propagation, cascading erasure, and hash-chained audit.'}
+              </p>
+            </div>
+          </div>
+
+          {/* 4-Step Demo Walkthrough */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+            {[
+              {
+                step: '01',
+                label: 'Scan PII',
+                sub: 'Multi-store',
+                icon: RefreshCw,
+                onClick: () => void handleScan(),
+              },
+              {
+                step: '02',
+                label: 'Data Lineage',
+                sub: 'Live graph',
+                icon: GitBranch,
+                onClick: () => navigate('lineage', 'user_402'),
+              },
+              {
+                step: '03',
+                label: 'Consent',
+                sub: 'Grant / revoke',
+                icon: CheckCircle2,
+                onClick: () => navigate('consent', 'user_402'),
+              },
+              {
+                step: '04',
+                label: 'Erasure',
+                sub: 'Delete & verify',
+                icon: Trash2,
+                onClick: () => navigate('erasure'),
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  onClick={item.onClick}
+                  className="group text-left rounded-lg border border-[var(--border)] bg-[var(--surface)]/90 hover:border-[var(--accent)]/60 hover:bg-[var(--surface-hover)] px-3 py-2 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono-code text-[var(--text-muted)]">{item.step}</span>
+                    <Icon className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--accent)] transition-colors" />
+                  </div>
+                  <div className="text-[12.5px] font-medium text-[var(--text)] mt-1">{item.label}</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">{item.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </Card>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-5">
         <MetricCard

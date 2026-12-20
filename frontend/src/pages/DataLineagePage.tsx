@@ -14,6 +14,7 @@ export const DataLineagePage: React.FC = () => {
   const { customerOptions, selectedCustomerId, setSelectedCustomerId, navigate, bumpRefresh, pushToast } = useApp();
   const [data, setData] = useState<BackendLineageResult | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -100,12 +101,22 @@ export const DataLineagePage: React.FC = () => {
               Only storage layers containing actual records appear below (zero invented nodes).
             </p>
           </div>
-          <span className="text-[12px] text-[var(--text-muted)]">
-            {data ? `${data.storage_nodes_count} stores · ${data.total_lineage_rows} field links` : loading ? 'Loading…' : '—'}
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
+              Auto-erasable / anonymisable
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[var(--warning-fill)]" />
+              Manual review (backups)
+            </span>
+            <span className="font-mono-code">
+              {data ? `${data.storage_nodes_count} stores · ${data.total_lineage_rows} field links` : loading ? 'Loading…' : '—'}
+            </span>
+          </div>
         </div>
 
-        <div className="rounded-md border border-[var(--border)] bg-[var(--inset)] p-4 overflow-x-auto">
+        <div className="rounded-md border border-[var(--border)] bg-[var(--inset)] cg-subtle-grid p-4 overflow-x-auto">
           {storageNodes.length === 0 ? (
             <div className="py-10 text-center text-[13px] text-[var(--text-muted)]">
               {loading ? 'Loading graph from backend…' : 'No active personal data nodes found for this customer.'}
@@ -128,51 +139,124 @@ export const DataLineagePage: React.FC = () => {
                 <text x="565" y="20" textAnchor="middle" fill="var(--text-muted)" fontSize="11" fontWeight="500">Application</text>
                 <text x="805" y="20" textAnchor="middle" fill="var(--text-muted)" fontSize="11" fontWeight="500">Downstream copies</text>
 
-                {/* Connectors: Customer -> Primary */}
-                {primaryNodes.map((n, idx) => {
-                  const y = 58 + idx * rowHeight;
-                  return (
+                {/* Connectors: Customer -> Primary (or Erased placeholder) */}
+                {primaryNodes.length === 0 ? (
+                  <g>
                     <path
-                      key={`e1-${n.id}`}
-                      d={`M 176 ${midY} C 208 ${midY}, 206 ${y}, 238 ${y}`}
+                      d={`M 176 ${midY} L 238 ${midY}`}
                       stroke="var(--text-muted)"
                       strokeWidth="1.25"
-                      strokeOpacity="0.55"
+                      strokeDasharray="4 4"
+                      strokeOpacity="0.5"
                       fill="none"
                       markerEnd="url(#lin-arrow)"
                     />
-                  );
-                })}
+                    <path
+                      d={`M 422 ${midY} L 488 ${midY}`}
+                      stroke="var(--text-muted)"
+                      strokeWidth="1.25"
+                      strokeDasharray="4 4"
+                      strokeOpacity="0.5"
+                      fill="none"
+                      markerEnd="url(#lin-arrow)"
+                    />
+                    <g transform={`translate(240, ${midY - 22})`}>
+                      <rect
+                        width="182"
+                        height="44"
+                        rx="7"
+                        fill="var(--surface)"
+                        stroke="var(--border)"
+                        strokeDasharray="4 4"
+                        strokeWidth="1.1"
+                      />
+                      <text x="91" y="20" textAnchor="middle" fill="var(--text-secondary)" fontSize="11.5" fontWeight="500">
+                        0 primary records
+                      </text>
+                      <text x="91" y="34" textAnchor="middle" fill="var(--text-muted)" fontSize="10">
+                        Erased / anonymised in SQLite
+                      </text>
+                    </g>
+                  </g>
+                ) : (
+                  primaryNodes.map((n, idx) => {
+                    const y = 58 + idx * rowHeight;
+                    const active = n.id === activeNode?.id || n.id === hoveredNodeId;
+                    const d = `M 176 ${midY} C 208 ${midY}, 206 ${y}, 238 ${y}`;
+                    return (
+                      <g key={`e1-${n.id}`}>
+                        <path
+                          d={d}
+                          stroke={active ? 'var(--accent)' : 'var(--text-muted)'}
+                          strokeWidth={active ? 1.8 : 1.25}
+                          strokeOpacity={active ? 0.85 : 0.35}
+                          fill="none"
+                          markerEnd="url(#lin-arrow)"
+                        />
+                        <path
+                          d={d}
+                          className="cg-flow-line"
+                          stroke="var(--accent)"
+                          strokeWidth={active ? 2 : 1.2}
+                          strokeOpacity={active ? 0.95 : 0.55}
+                          fill="none"
+                        />
+                      </g>
+                    );
+                  })
+                )}
 
                 {/* Connectors: Primary -> App hub */}
                 {primaryNodes.map((n, idx) => {
                   const y = 58 + idx * rowHeight;
+                  const active = n.id === activeNode?.id || n.id === hoveredNodeId;
+                  const d = `M 422 ${y} C 454 ${y}, 456 ${midY}, 488 ${midY}`;
                   return (
-                    <path
-                      key={`e2-${n.id}`}
-                      d={`M 422 ${y} C 454 ${y}, 456 ${midY}, 488 ${midY}`}
-                      stroke="var(--text-muted)"
-                      strokeWidth="1.2"
-                      strokeOpacity="0.45"
-                      fill="none"
-                    />
+                    <g key={`e2-${n.id}`}>
+                      <path
+                        d={d}
+                        stroke={active ? 'var(--accent)' : 'var(--text-muted)'}
+                        strokeWidth={active ? 1.8 : 1.2}
+                        strokeOpacity={active ? 0.85 : 0.35}
+                        fill="none"
+                      />
+                      <path
+                        d={d}
+                        className="cg-flow-line"
+                        stroke="var(--accent)"
+                        strokeWidth={active ? 2 : 1.2}
+                        strokeOpacity={active ? 0.95 : 0.5}
+                        fill="none"
+                      />
+                    </g>
                   );
                 })}
 
                 {/* Connectors: App hub -> Downstream */}
                 {downstreamNodes.map((n, idx) => {
                   const y = 58 + idx * rowHeight;
-                  const active = n.id === activeNode?.id;
+                  const active = n.id === activeNode?.id || n.id === hoveredNodeId;
+                  const color = n.storage_type === 'backups' ? 'var(--warning-fill)' : 'var(--accent)';
+                  const d = `M 642 ${midY} C 674 ${midY}, 674 ${y}, 706 ${y}`;
                   return (
-                    <path
-                      key={`e3-${n.id}`}
-                      d={`M 642 ${midY} C 674 ${midY}, 674 ${y}, 706 ${y}`}
-                      stroke={active ? 'var(--text)' : n.storage_type === 'backups' ? 'var(--warning-fill)' : 'var(--accent)'}
-                      strokeWidth={active ? 1.8 : 1.3}
-                      strokeOpacity={active ? 0.9 : 0.6}
-                      fill="none"
-                      markerEnd="url(#lin-arrow)"
-                    />
+                    <g key={`e3-${n.id}`}>
+                      <path
+                        d={d}
+                        stroke={active ? color : 'var(--text-muted)'}
+                        strokeWidth={active ? 1.9 : 1.3}
+                        strokeOpacity={active ? 0.9 : 0.4}
+                        fill="none"
+                        markerEnd="url(#lin-arrow)"
+                      />
+                      <path
+                        d={d}
+                        className="cg-flow-line"
+                        stroke={color}
+                        strokeWidth={active ? 2.1 : 1.3}
+                        strokeOpacity={active ? 0.95 : 0.65}
+                        fill="none"
+                      />
+                    </g>
                   );
                 })}
 
@@ -189,8 +273,22 @@ export const DataLineagePage: React.FC = () => {
                   const y = 36 + idx * rowHeight;
                   const isSel = n.id === activeNode?.id;
                   return (
-                    <g key={n.id} transform={`translate(240, ${y})`} onClick={() => setSelectedNodeId(n.id)} className="cursor-pointer">
-                      <rect width="182" height="44" rx="7" fill="var(--surface)" stroke={isSel ? 'var(--text)' : 'var(--border-strong)'} strokeWidth={isSel ? 1.8 : 1} />
+                    <g
+                      key={n.id}
+                      transform={`translate(240, ${y})`}
+                      onClick={() => setSelectedNodeId(n.id)}
+                      onMouseEnter={() => setHoveredNodeId(n.id)}
+                      onMouseLeave={() => setHoveredNodeId(null)}
+                      className="cursor-pointer"
+                    >
+                      <rect
+                        width="182"
+                        height="44"
+                        rx="7"
+                        fill="var(--surface)"
+                        stroke={isSel ? 'var(--accent)' : 'var(--border-strong)'}
+                        strokeWidth={isSel ? 1.8 : 1}
+                      />
                       <circle cx="14" cy="22" r="3" fill="var(--accent)" />
                       <text x="25" y="20" fill="var(--text)" fontSize="11.5" fontWeight="500">{n.label.replace('shop.db:', '')}</text>
                       <text x="25" y="34" fill="var(--text-muted)" fontSize="10">{n.purpose}</text>
@@ -212,8 +310,22 @@ export const DataLineagePage: React.FC = () => {
                   const isSel = n.id === activeNode?.id;
                   const isBackup = n.storage_type === 'backups';
                   return (
-                    <g key={n.id} transform={`translate(708, ${y})`} onClick={() => setSelectedNodeId(n.id)} className="cursor-pointer">
-                      <rect width="198" height="44" rx="7" fill="var(--surface)" stroke={isSel ? 'var(--text)' : 'var(--border-strong)'} strokeWidth={isSel ? 1.8 : 1} />
+                    <g
+                      key={n.id}
+                      transform={`translate(708, ${y})`}
+                      onClick={() => setSelectedNodeId(n.id)}
+                      onMouseEnter={() => setHoveredNodeId(n.id)}
+                      onMouseLeave={() => setHoveredNodeId(null)}
+                      className="cursor-pointer"
+                    >
+                      <rect
+                        width="198"
+                        height="44"
+                        rx="7"
+                        fill="var(--surface)"
+                        stroke={isSel ? (isBackup ? 'var(--warning-fill)' : 'var(--accent)') : 'var(--border-strong)'}
+                        strokeWidth={isSel ? 1.8 : 1}
+                      />
                       <circle cx="14" cy="22" r="3" fill={isBackup ? 'var(--warning-fill)' : 'var(--accent)'} />
                       <text x="25" y="20" fill="var(--text)" fontSize="11.5" fontWeight="500">{n.storage_type}</text>
                       <text x="25" y="34" fill="var(--text-muted)" fontSize="9.5">{n.label.replace('data/', '').slice(0, 26)}</text>

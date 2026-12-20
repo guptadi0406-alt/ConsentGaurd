@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Menu, Moon, Search, Sun } from 'lucide-react';
+import { Activity, Bell, Menu, Moon, Search, Sun } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { NAV_ITEMS } from './Sidebar';
 import { formatDateTime } from '../../lib/format';
@@ -17,7 +17,12 @@ export const Topbar: React.FC<{ onOpenMobile: () => void }> = ({ onOpenMobile })
     navigate,
     liveApi,
     checkLiveApi,
+    archDrawerOpen,
+    setArchDrawerOpen,
+    archTraces,
   } = useApp();
+
+  const isFlowRunning = archTraces[0]?.phase === 'running';
 
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -77,6 +82,25 @@ export const Topbar: React.FC<{ onOpenMobile: () => void }> = ({ onOpenMobile })
           className="md:hidden w-8 h-8 rounded-md border border-[var(--border)] bg-[var(--surface)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
         >
           <Search className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setArchDrawerOpen(!archDrawerOpen)}
+          title="Toggle live architecture execution flow"
+          className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border transition-colors cursor-pointer text-[12px] font-medium whitespace-nowrap ${
+            archDrawerOpen
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)]'
+          }`}
+        >
+          <Activity className={`w-3.5 h-3.5 ${isFlowRunning ? 'animate-pulse text-[var(--accent)]' : ''}`} />
+          <span className="hidden sm:inline">Live Flow</span>
+          {archTraces.length > 0 && (
+            <span className="text-[10.5px] font-mono-code px-1 rounded bg-[var(--inset)] text-[var(--text-muted)]">
+              {archTraces.length}
+            </span>
+          )}
         </button>
 
         <button

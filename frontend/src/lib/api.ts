@@ -1,4 +1,5 @@
 import type { SeedOrder } from '../types';
+import { emitArchitectureComplete, emitArchitectureStart } from './architectureBus';
 
 export interface ApiEnvelope<T> {
   success: boolean;
@@ -493,6 +494,10 @@ async function rawFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   const start = performance.now();
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const traceId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  emitArchitectureStart(traceId, method, url);
+
   try {
     const res = await fetch(url, {
       ...init,
@@ -514,6 +519,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T
     }
     if (!res.ok) {
       const msg = parsed?.error?.message || parsed?.message || `HTTP ${res.status} (${url})`;
+      emitArchitectureComplete(traceId, method, url, false, res.status, latencyMs, msg, parsed?.data);
       return {
         ok: false,
         status: res.status,
@@ -527,12 +533,14 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T
         endpoint: url,
       };
     }
+    const okMsg = parsed?.message ?? 'OK';
+    emitArchitectureComplete(traceId, method, url, true, res.status, latencyMs, okMsg, parsed?.data);
     return {
       ok: true,
       status: res.status,
       data: parsed ? parsed.data : null,
       meta: parsed?.meta,
-      message: parsed?.message ?? 'OK',
+      message: okMsg,
       error: null,
       errorCode: null,
       latencyMs,
@@ -545,6 +553,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T
       err instanceof Error
         ? `${err.message} — ensure python3 -m backend.app is running on port 8000`
         : 'Backend unreachable on port 8000';
+    emitArchitectureComplete(traceId, method, url, false, 0, latencyMs, msg, null);
     return {
       ok: false,
       status: 0,

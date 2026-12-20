@@ -3,6 +3,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { CommandSearch } from './components/layout/CommandSearch';
+import { ArchitectureDrawer } from './components/layout/ArchitectureDrawer';
 import { ToastContainer } from './components/ui/Toast';
 import { cn } from './lib/format';
 
@@ -80,6 +81,7 @@ const AppShell: React.FC = () => {
       </div>
 
       <CommandSearch />
+      <ArchitectureDrawer />
       <ToastContainer />
     </div>
   );
