@@ -74,9 +74,9 @@ const AppShell: React.FC = () => {
         </main>
         <footer className="border-t border-[var(--border)] px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
           <span>
-            <strong className="text-[var(--text-secondary)]">ConsentGuard</strong> · CodeBharat 2026 PS6 · Live SQLite &amp; file governance
+            <strong className="text-[var(--text-secondary)]">ConsentGuard</strong> · Privacy &amp; Consent Governance
           </span>
-          <span className="font-mono-code">Synthetic seed data · app.py untouched</span>
+          <span>DPDP-aligned operational workspace</span>
         </footer>
       </div>
 

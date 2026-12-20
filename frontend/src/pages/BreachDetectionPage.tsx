@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Activity, AlertOctagon, AlertTriangle, Flag, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchBreachEvents,
@@ -106,7 +107,7 @@ export const BreachDetectionPage: React.FC = () => {
     <div className="animate-fade-in">
       <PageHeader
         title="Breach monitor"
-        subtitle="Explainable server-side rules monitoring real access_events and bulk exports."
+        subtitle="Explainable rules monitoring data access and bulk exports in real time."
         actions={
           <>
             <Button variant="secondary" loading={scanningLogs} onClick={() => void handleScanLogs()}>
@@ -144,17 +145,17 @@ export const BreachDetectionPage: React.FC = () => {
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
-        <MetricCard label="Access events" value={summary?.total_access_events ?? 0} />
-        <MetricCard label="Incidents" value={summary?.total_incidents ?? 0} />
-        <MetricCard label="Critical" value={summary?.by_severity?.CRITICAL ?? 0} />
-        <MetricCard label="High" value={summary?.by_severity?.HIGH ?? 0} />
-        <MetricCard label="Customers affected" value={summary?.distinct_affected_customers ?? 0} />
+        <MetricCard label="Access events" value={summary?.total_access_events ?? 0} icon={<Activity className="w-3.5 h-3.5" />} accent="blue" />
+        <MetricCard label="Incidents" value={summary?.total_incidents ?? 0} icon={<Flag className="w-3.5 h-3.5" />} accent="neutral" />
+        <MetricCard label="Critical" value={summary?.by_severity?.CRITICAL ?? 0} icon={<AlertOctagon className="w-3.5 h-3.5" />} accent={(summary?.by_severity?.CRITICAL ?? 0) > 0 ? 'red' : 'neutral'} />
+        <MetricCard label="High" value={summary?.by_severity?.HIGH ?? 0} icon={<AlertTriangle className="w-3.5 h-3.5" />} accent={(summary?.by_severity?.HIGH ?? 0) > 0 ? 'amber' : 'neutral'} />
+        <MetricCard label="Customers affected" value={summary?.distinct_affected_customers ?? 0} icon={<Users className="w-3.5 h-3.5" />} accent="neutral" />
       </div>
 
       <Card padding="none" className="mb-5">
         <div className="px-5 py-3.5 border-b border-[var(--border)]">
           <h3 className="text-[14px] font-semibold text-[var(--text)]">Detection rules</h3>
-          <p className="text-[12px] text-[var(--text-muted)] mt-0.5">Live thresholds loaded from /api/privacy/breach/summary.</p>
+          <p className="text-[12px] text-[var(--text-muted)] mt-0.5">Active detection rules and severity thresholds.</p>
         </div>
         <div className="divide-y divide-[var(--border-subtle)]">
           {(summary?.rules ?? []).map((rule) => (
@@ -187,7 +188,7 @@ export const BreachDetectionPage: React.FC = () => {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="h-9 border-b border-[var(--border)] bg-[var(--surface-elevated)]">
-                {['Event', 'Actor', 'Action', 'Resource', 'Rows', 'Outcome', 'Time'].map((h) => (
+                {['Actor', 'Action', 'Resource', 'Rows', 'Outcome', 'Time'].map((h) => (
                   <th key={h} className="px-5 text-[12px] font-medium text-[var(--text-muted)] whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -195,15 +196,14 @@ export const BreachDetectionPage: React.FC = () => {
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {events.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-[13px] text-[var(--text-muted)]">
+                  <td colSpan={6} className="px-5 py-10 text-center text-[13px] text-[var(--text-muted)]">
                     No access events recorded yet. Click &ldquo;Import access.log&rdquo; or run a bulk export test.
                   </td>
                 </tr>
               ) : (
                 events.map((ev) => (
                   <tr key={ev.id} className="h-11 hover:bg-[var(--surface-hover)]/60">
-                    <td className="px-5 text-[12px] font-mono-code text-[var(--text-muted)] whitespace-nowrap">{ev.id}</td>
-                    <td className="px-5 text-[13px] text-[var(--text)] whitespace-nowrap">{ev.actor_id}</td>
+                    <td className="px-5 text-[13px] font-medium text-[var(--text)] whitespace-nowrap">{ev.actor_id}</td>
                     <td className="px-5 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">{ev.action}</td>
                     <td className="px-5 text-[12px] font-mono-code text-[var(--text-muted)] whitespace-nowrap">{ev.resource}</td>
                     <td className="px-5 text-[12.5px] tabular-nums text-[var(--text)] whitespace-nowrap">{ev.records_accessed}</td>

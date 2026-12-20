@@ -420,9 +420,23 @@ function headersToObj(h: Headers): Record<string, string> {
   return out;
 }
 
+let activeActor: { id: string; role: string } = { id: 'dpo', role: 'dpo' };
+
+export function setActiveActor(id: string, role: string) {
+  activeActor = { id, role };
+}
+
+export function getActiveActor() {
+  return activeActor;
+}
+
 function authHeaders(): Record<string, string> {
   const key = import.meta.env.VITE_CONSENTGUARD_API_KEY;
-  return key ? { 'X-API-Key': key } : {};
+  return {
+    ...(key ? { 'X-API-Key': key } : {}),
+    'X-Actor-Id': activeActor.id,
+    'X-Actor-Role': activeActor.role,
+  };
 }
 
 async function rawFetch<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {

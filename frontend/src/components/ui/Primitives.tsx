@@ -207,22 +207,54 @@ export const MetricCard: React.FC<{
   accent?: 'emerald' | 'amber' | 'red' | 'blue' | 'neutral';
   source?: DataSourceKind;
   onClick?: () => void;
-}> = ({ label, value, hint, onClick }) => (
-  <div
-    onClick={onClick}
-    className={cn(
-      'cg-card rounded-lg px-4.5 py-4 transition-colors duration-100 min-w-0',
-      onClick && 'cursor-pointer hover:bg-[var(--surface-hover)]'
-    )}
-  >
-    <div className="text-[12px] font-medium text-[var(--text-muted)] leading-4 truncate">
-      {label}
+}> = ({ label, value, hint, icon, accent = 'neutral', onClick }) => {
+  const iconTone = {
+    emerald: 'bg-[var(--accent-soft)] text-[var(--accent)]',
+    amber: 'bg-[var(--warning-soft)] text-[var(--warning)]',
+    red: 'bg-[var(--danger-soft)] text-[var(--danger)]',
+    blue: 'bg-[var(--info-soft)] text-[var(--slate-blue)]',
+    neutral: 'bg-[var(--inset)] text-[var(--text-muted)]',
+  }[accent];
+
+  return (
+    <div
+      onClick={onClick}
+      className={cn(
+        'cg-card rounded-lg px-4.5 py-4 transition-all duration-150 min-w-0',
+        onClick && 'cursor-pointer hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]'
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[12px] font-medium text-[var(--text-muted)] leading-4 truncate">
+          {label}
+        </div>
+        {icon && (
+          <span className={cn('w-6 h-6 rounded-md flex items-center justify-center shrink-0', iconTone)}>
+            {icon}
+          </span>
+        )}
+      </div>
+      <div className="mt-2 text-[24px] font-semibold tracking-[-0.025em] text-[var(--text)] tabular-nums leading-7">
+        {value}
+      </div>
+      {hint && <p className="mt-1 text-[12px] text-[var(--text-muted)] leading-4 truncate">{hint}</p>}
     </div>
-    <div className="mt-2 text-[24px] font-semibold tracking-[-0.025em] text-[var(--text)] tabular-nums leading-7">
-      {value}
-    </div>
-    {hint && <p className="mt-1 text-[12px] text-[var(--text-muted)] leading-4 truncate">{hint}</p>}
-  </div>
+  );
+};
+
+/* ---------------- SkeletonRows ---------------- */
+export const SkeletonRows: React.FC<{ rows?: number; cols?: number }> = ({ rows = 5, cols = 4 }) => (
+  <>
+    {Array.from({ length: rows }).map((_, r) => (
+      <tr key={r} className="h-11">
+        {Array.from({ length: cols }).map((__, c) => (
+          <td key={c} className="px-5">
+            <div className={cn('h-3.5 rounded cg-skeleton', c === 0 ? 'w-32' : 'w-20')} />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </>
 );
 
 /* ---------------- PageHeader ---------------- */

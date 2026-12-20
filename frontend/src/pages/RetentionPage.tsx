@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Bell, Clock, FileCheck2, History } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   createRetentionPolicy,
@@ -25,6 +26,19 @@ import {
 import { Modal } from '../components/ui/Modal';
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
+
+const STORE_LABELS: Record<string, string> = {
+  sqlite_users: 'Users table',
+  sqlite_orders: 'Orders table',
+  sqlite_tickets: 'Tickets table',
+  sqlite_marketing: 'Marketing list',
+  app_log: 'Application logs',
+  access_log: 'Access logs',
+  cache: 'Session cache',
+  analytics: 'Analytics events',
+  exports: 'Orders export',
+  backups: 'Users backup',
+};
 
 export const RetentionPage: React.FC = () => {
   const asOfDate = todayIso();
@@ -132,10 +146,22 @@ export const RetentionPage: React.FC = () => {
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
-        <MetricCard label="Policies" value={policies.length} />
-        <MetricCard label="Expired records" value={expiring?.total_expired_records ?? 0} hint={`As of ${asOfDate}`} />
-        <MetricCard label="Upcoming notices" value={expiring?.total_upcoming_records ?? 0} hint="Not sent externally" />
-        <MetricCard label="History events" value={history.length} />
+        <MetricCard label="Policies" value={policies.length} icon={<FileCheck2 className="w-3.5 h-3.5" />} accent="blue" />
+        <MetricCard
+          label="Expired records"
+          value={expiring?.total_expired_records ?? 0}
+          hint={`As of ${asOfDate}`}
+          icon={<Clock className="w-3.5 h-3.5" />}
+          accent={(expiring?.total_expired_records ?? 0) > 0 ? 'amber' : 'emerald'}
+        />
+        <MetricCard
+          label="Upcoming notices"
+          value={expiring?.total_upcoming_records ?? 0}
+          hint="Not sent externally"
+          icon={<Bell className="w-3.5 h-3.5" />}
+          accent="neutral"
+        />
+        <MetricCard label="History events" value={history.length} icon={<History className="w-3.5 h-3.5" />} accent="neutral" />
       </div>
 
       <Tabs
@@ -172,9 +198,10 @@ export const RetentionPage: React.FC = () => {
                     <tr key={p.id} className="h-12 hover:bg-[var(--surface-hover)]/60">
                       <td className="px-5 whitespace-nowrap">
                         <div className="text-[13px] font-medium text-[var(--text)]">{p.name}</div>
-                        <div className="text-[11.5px] text-[var(--text-muted)]">{p.id}</div>
                       </td>
-                      <td className="px-5 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">{p.storage_type}</td>
+                      <td className="px-5 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">
+                        {STORE_LABELS[p.storage_type] ?? p.storage_type}
+                      </td>
                       <td className="px-5 text-[12.5px] tabular-nums text-[var(--text)] whitespace-nowrap">{p.retention_days}d</td>
                       <td className="px-5 text-[12.5px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">{p.advance_notice_days}d</td>
                       <td className="px-5 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">{p.action}</td>
@@ -213,7 +240,9 @@ export const RetentionPage: React.FC = () => {
                   (expiring?.items ?? []).map((item) => (
                     <tr key={item.policy_id} className="h-12">
                       <td className="px-5 text-[13px] font-medium text-[var(--text)] whitespace-nowrap">{item.policy_name}</td>
-                      <td className="px-5 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">{item.storage_type}</td>
+                      <td className="px-5 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">
+                        {STORE_LABELS[item.storage_type] ?? item.storage_type}
+                      </td>
                       <td className="px-5 text-[12.5px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">{item.expired_cutoff}</td>
                       <td className="px-5 whitespace-nowrap">
                         <InlineStatus tone={item.expired_records > 0 ? 'amber' : 'emerald'}>

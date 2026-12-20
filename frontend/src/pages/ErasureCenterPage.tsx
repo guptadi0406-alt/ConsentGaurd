@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Download, Trash2, XCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   createErasureRequest,
@@ -148,11 +148,11 @@ export const ErasureCenterPage: React.FC = () => {
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
-        <MetricCard label="Total" value={counts.total} />
-        <MetricCard label="Planned / active" value={counts.pending} />
-        <MetricCard label="Manual review" value={counts.partial} />
-        <MetricCard label="Completed" value={counts.completed} />
-        <MetricCard label="Failed" value={counts.failed} />
+        <MetricCard label="Total" value={counts.total} icon={<Trash2 className="w-3.5 h-3.5" />} accent="neutral" />
+        <MetricCard label="Planned / active" value={counts.pending} icon={<Clock className="w-3.5 h-3.5" />} accent="blue" />
+        <MetricCard label="Manual review" value={counts.partial} icon={<AlertCircle className="w-3.5 h-3.5" />} accent={counts.partial > 0 ? 'amber' : 'neutral'} />
+        <MetricCard label="Completed" value={counts.completed} icon={<CheckCircle2 className="w-3.5 h-3.5" />} accent="emerald" />
+        <MetricCard label="Failed" value={counts.failed} icon={<XCircle className="w-3.5 h-3.5" />} accent={counts.failed > 0 ? 'red' : 'neutral'} />
       </div>
 
       <Card padding="none" className="mb-5">

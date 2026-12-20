@@ -126,6 +126,12 @@ export const IncidentResponsePage: React.FC = () => {
             <div className="divide-y divide-[var(--border-subtle)]">
               {incidents.map((inc) => {
                 const active = inc.id === selected?.id;
+                const sevBorder =
+                  inc.severity === 'CRITICAL'
+                    ? 'border-l-2 border-l-[var(--danger-fill)]'
+                    : inc.severity === 'HIGH'
+                      ? 'border-l-2 border-l-[var(--warning-fill)]'
+                      : 'border-l-2 border-l-transparent';
                 return (
                   <button
                     key={inc.id}
@@ -134,7 +140,7 @@ export const IncidentResponsePage: React.FC = () => {
                       setTab('overview');
                       void loadDetail(inc.id);
                     }}
-                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${sevBorder} ${
                       active ? 'bg-[var(--nav-active)]' : 'hover:bg-[var(--surface-hover)]'
                     }`}
                   >
@@ -176,6 +182,43 @@ export const IncidentResponsePage: React.FC = () => {
                 </Select>
               </div>
 
+              {/* Visual 5-step Incident Lifecycle Stepper */}
+              <div className="grid grid-cols-5 gap-2 pb-4 mb-4 border-b border-[var(--border)]">
+                {(['DETECTED', 'INVESTIGATING', 'SCOPED', 'CONTAINED', 'RESOLVED'] as const).map((stepStatus, idx) => {
+                  const steps = ['DETECTED', 'INVESTIGATING', 'SCOPED', 'CONTAINED', 'RESOLVED'];
+                  const currentIdx = steps.indexOf(selected.status);
+                  const isDone = idx <= currentIdx;
+                  const isCurrent = idx === currentIdx;
+                  return (
+                    <button
+                      key={stepStatus}
+                      type="button"
+                      onClick={() => void handleStatusChange(stepStatus)}
+                      className="text-left pt-2 border-t-2 transition-colors cursor-pointer group"
+                      style={{
+                        borderColor: isCurrent
+                          ? 'var(--accent)'
+                          : isDone
+                            ? 'var(--accent-soft)'
+                            : 'var(--border)',
+                      }}
+                    >
+                      <div
+                        className={`text-[10.5px] font-medium truncate ${
+                          isCurrent
+                            ? 'text-[var(--accent)]'
+                            : isDone
+                              ? 'text-[var(--text-secondary)]'
+                              : 'text-[var(--text-muted)] group-hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {stepStatus}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
               <Tabs<DetailTab>
                 active={tab}
                 onChange={setTab}
@@ -210,7 +253,7 @@ export const IncidentResponsePage: React.FC = () => {
               {tab === 'customers' && (
                 <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border)]">
                   <p className="py-2 text-[12px] text-[var(--text-muted)]">
-                    Showing first {affected.length} of {affectedTotal} real matched rows from users JOIN incident_affected_customers.
+                    Showing {affected.length} of {affectedTotal} affected customers.
                   </p>
                   {affected.map((u) => (
                     <button

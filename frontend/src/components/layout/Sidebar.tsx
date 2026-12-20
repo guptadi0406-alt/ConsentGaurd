@@ -153,12 +153,6 @@ export const Sidebar: React.FC<{
       <div className="px-2.5 py-3 border-t border-[var(--border)] space-y-1.5">
         {renderNavBtn(settingsItem, isMobile)}
 
-        {(!collapsed || isMobile) && (
-          <p className="px-2.5 pt-1 text-[11px] leading-[1.4] text-[var(--text-muted)]">
-            Guidance only — not legal advice.
-          </p>
-        )}
-
         {!isMobile && (
           <button
             type="button"

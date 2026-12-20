@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, FileText, Layers, Search, ShieldCheck } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchAuditEvents,
@@ -31,6 +31,8 @@ export const AuditLogsPage: React.FC = () => {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [verifying, setVerifying] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [eRes, sRes] = await Promise.all([
@@ -77,7 +79,7 @@ export const AuditLogsPage: React.FC = () => {
     <div className="animate-fade-in">
       <PageHeader
         title="Audit log"
-        subtitle="Server-side SHA-256 hash-chained privacy_audit ledger with live verification."
+        subtitle="Tamper-evident SHA-256 hash-chained audit ledger with live verification."
         actions={
           <Button variant="primary" loading={verifying} onClick={() => void handleVerify()}>
             Verify integrity
@@ -86,14 +88,14 @@ export const AuditLogsPage: React.FC = () => {
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
-        <MetricCard label="Total events" value={summary?.total_events ?? 0} />
-        <MetricCard label="Event types" value={eventTypes.length} />
-        <MetricCard label="Checked blocks" value={verifyRes?.checked_events ?? summary?.checked_events ?? 0} />
+        <MetricCard label="Total events" value={summary?.total_events ?? 0} icon={<FileText className="w-3.5 h-3.5" />} accent="blue" />
+        <MetricCard label="Event types" value={eventTypes.length} icon={<Layers className="w-3.5 h-3.5" />} accent="neutral" />
+        <MetricCard label="Checked blocks" value={verifyRes?.checked_events ?? summary?.checked_events ?? 0} icon={<FileText className="w-3.5 h-3.5" />} accent="neutral" />
         <MetricCard
           label="Integrity"
-          value={
-            summary ? (summary.integrity_valid ? 'Valid' : 'Mismatch') : '—'
-          }
+          value={summary ? (summary.integrity_valid ? 'Valid' : 'Mismatch') : '—'}
+          icon={<ShieldCheck className="w-3.5 h-3.5" />}
+          accent={summary ? (summary.integrity_valid ? 'emerald' : 'red') : 'neutral'}
         />
       </div>
 
@@ -161,27 +163,63 @@ export const AuditLogsPage: React.FC = () => {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="h-9 border-b border-[var(--border)] bg-[var(--surface-elevated)]">
-                {['Seq', 'Event ID', 'Type', 'Actor', 'Time', 'Prev hash', 'Curr hash'].map((h) => (
+                {['', 'Seq', 'Type', 'Actor', 'Time', 'Hash'].map((h) => (
                   <th key={h} className="px-4 text-[12px] font-medium text-[var(--text-muted)] whitespace-nowrap">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {events.map((ev) => (
-                <tr key={ev.event_id} className="h-11 hover:bg-[var(--surface-hover)]/60">
-                  <td className="px-4 text-[12px] tabular-nums text-[var(--text-muted)]">{ev.seq}</td>
-                  <td className="px-4 text-[12px] font-mono-code text-[var(--text)] whitespace-nowrap">{ev.event_id}</td>
-                  <td className="px-4 text-[12.5px] font-medium text-[var(--text-secondary)] whitespace-nowrap">{ev.event_type}</td>
-                  <td className="px-4 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">{ev.actor}</td>
-                  <td className="px-4 text-[12px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">{formatDateTime(ev.timestamp)}</td>
-                  <td className="px-4 font-mono-code text-[11.5px] text-[var(--text-muted)] whitespace-nowrap" title={ev.prev_hash}>
-                    0x{truncateHash(ev.prev_hash, 4).replace('…', '...')}
-                  </td>
-                  <td className="px-4 font-mono-code text-[11.5px] text-[var(--text-secondary)] whitespace-nowrap" title={ev.curr_hash}>
-                    0x{truncateHash(ev.curr_hash, 4).replace('…', '...')}
-                  </td>
-                </tr>
-              ))}
+              {events.map((ev) => {
+                const isExpanded = expandedId === ev.event_id;
+                return (
+                  <React.Fragment key={ev.event_id}>
+                    <tr
+                      onClick={() => setExpandedId(isExpanded ? null : ev.event_id)}
+                      className="h-11 hover:bg-[var(--surface-hover)]/60 cursor-pointer transition-colors"
+                    >
+                      <td className="pl-4 pr-1 w-6 text-[var(--text-muted)]">
+                        {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      </td>
+                      <td className="px-4 text-[12px] tabular-nums text-[var(--text-muted)]">#{ev.seq}</td>
+                      <td className="px-4 text-[12.5px] font-medium text-[var(--text)] whitespace-nowrap">{ev.event_type}</td>
+                      <td className="px-4 text-[12.5px] text-[var(--text-secondary)] whitespace-nowrap">{ev.actor}</td>
+                      <td className="px-4 text-[12px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">{formatDateTime(ev.timestamp)}</td>
+                      <td className="px-4 font-mono-code text-[11.5px] text-[var(--text-secondary)] whitespace-nowrap" title={ev.curr_hash}>
+                        0x{truncateHash(ev.curr_hash, 4).replace('…', '...')}
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="bg-[var(--inset)]/60">
+                        <td colSpan={6} className="px-6 py-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 text-[11.5px]">
+                            <div className="flex flex-wrap items-center gap-4 font-mono-code text-[var(--text-muted)]">
+                              <span>ID: <span className="text-[var(--text)]">{ev.event_id}</span></span>
+                              <span>Prev: <span className="text-[var(--text-secondary)]">0x{ev.prev_hash.slice(0, 16)}…</span></span>
+                              <span>Curr: <span className="text-[var(--text-secondary)]">0x{ev.curr_hash.slice(0, 16)}…</span></span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void navigator.clipboard.writeText(JSON.stringify(ev, null, 2));
+                                setCopiedId(ev.event_id);
+                                window.setTimeout(() => setCopiedId(null), 1500);
+                              }}
+                              className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              {copiedId === ev.event_id ? <Check className="w-3 h-3 text-[var(--accent)]" /> : <Copy className="w-3 h-3" />}
+                              {copiedId === ev.event_id ? 'Copied' : 'Copy block'}
+                            </button>
+                          </div>
+                          <pre className="rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 font-mono-code text-[11.5px] text-[var(--text-secondary)] overflow-x-auto">
+                            {JSON.stringify(ev.payload, null, 2)}
+                          </pre>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

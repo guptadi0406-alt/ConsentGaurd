@@ -40,11 +40,7 @@ export const ConsentPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const [pendingChange, setPendingChange] = useState<{
-    purpose: string;
-    label: string;
-    action: 'grant' | 'withdraw';
-  } | null>(null);
+  const [updatingPurpose, setUpdatingPurpose] = useState<string | null>(null);
 
   const [historyModal, setHistoryModal] = useState<{ purpose: string; label: string } | null>(null);
   const [historyEvents, setHistoryEvents] = useState<BackendConsentEvent[]>([]);
@@ -74,34 +70,30 @@ export const ConsentPage: React.FC = () => {
     void loadData(selectedCustomerId);
   }, [selectedCustomerId, loadData]);
 
-  const handleConfirmChange = async () => {
-    if (!pendingChange) return;
-    setBusy(true);
+  const handleConsentToggle = async (purpose: string, label: string, action: 'grant' | 'withdraw') => {
+    setUpdatingPurpose(purpose);
     const res =
-      pendingChange.action === 'grant'
-        ? await grantConsentApi({ user_id: selectedCustomerId, purpose: pendingChange.purpose })
-        : await withdrawConsentApi({ user_id: selectedCustomerId, purpose: pendingChange.purpose });
-    setBusy(false);
+      action === 'grant'
+        ? await grantConsentApi({ user_id: selectedCustomerId, purpose })
+        : await withdrawConsentApi({ user_id: selectedCustomerId, purpose });
+    setUpdatingPurpose(null);
 
     if (!res.ok) {
       pushToast({
-        title: `Could not ${pendingChange.action} consent`,
+        title: `Could not ${action} consent`,
         description: res.error ?? 'Backend rejected the request.',
         tone: 'error',
       });
-      setPendingChange(null);
       return;
     }
 
-    // Re-read authoritative consent state from backend
     await loadData(selectedCustomerId);
     bumpRefresh();
     pushToast({
-      title: `${pendingChange.label} ${pendingChange.action === 'grant' ? 'granted' : 'withdrawn'}`,
-      description: 'Saved in SQLite and appended to the audit hash chain.',
+      title: `${label} ${action === 'grant' ? 'granted' : 'withdrawn'}`,
+      description: 'Preference updated and recorded in the audit ledger.',
       tone: 'success',
     });
-    setPendingChange(null);
   };
 
   const openHistory = async (purpose: string, label: string) => {
@@ -145,7 +137,7 @@ export const ConsentPage: React.FC = () => {
     <div className="animate-fade-in">
       <PageHeader
         title="Consent"
-        subtitle="Server-enforced purpose permissions backed by /api/privacy/consent and SQLite."
+        subtitle="Manage purpose-level customer permissions and verify server-side enforcement."
         actions={
           <Select
             value={selectedCustomerId}
@@ -188,7 +180,7 @@ export const ConsentPage: React.FC = () => {
                 )}
               </div>
               <div className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-                Changes persist immediately to SQLite and affect protected backend endpoints.
+                Changes take effect immediately across protected backend endpoints.
               </div>
             </div>
             <button
@@ -230,25 +222,35 @@ export const ConsentPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0" role="group" aria-label={`Controls for ${c.label}`}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="w-[84px]"
-                      disabled={c.status === 'granted'}
-                      onClick={() => setPendingChange({ purpose: c.purpose, label: c.label, action: 'grant' })}
+                  <div
+                    className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--inset)] p-0.5 shrink-0"
+                    role="group"
+                    aria-label={`Controls for ${c.label}`}
+                  >
+                    <button
+                      type="button"
+                      disabled={updatingPurpose === c.purpose || c.status === 'granted'}
+                      onClick={() => void handleConsentToggle(c.purpose, c.label, 'grant')}
+                      className={`h-7 px-3 rounded-[5px] text-[12px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                        c.status === 'granted'
+                          ? 'bg-[var(--surface)] text-[var(--accent-bright)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
                     >
-                      Grant
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="w-[84px]"
-                      disabled={c.status === 'withdrawn'}
-                      onClick={() => setPendingChange({ purpose: c.purpose, label: c.label, action: 'withdraw' })}
+                      Granted
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingPurpose === c.purpose || c.status === 'withdrawn'}
+                      onClick={() => void handleConsentToggle(c.purpose, c.label, 'withdraw')}
+                      className={`h-7 px-3 rounded-[5px] text-[12px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                        c.status === 'withdrawn'
+                          ? 'bg-[var(--surface)] text-[var(--danger)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
                     >
-                      Withdraw
-                    </Button>
+                      Withdrawn
+                    </button>
                   </div>
                 </div>
               ))
@@ -267,27 +269,33 @@ export const ConsentPage: React.FC = () => {
                 : 'Loading summary…'}
             </p>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="h-9 border-b border-[var(--border)] bg-[var(--surface-elevated)]">
-                  {['Purpose', 'Granted', 'Withdrawn', 'Pending'].map((h) => (
-                    <th key={h} className="px-6 text-[12px] font-medium text-[var(--text-muted)]">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {summary &&
-                  Object.entries(summary.by_purpose).map(([purpose, counts]) => (
-                    <tr key={purpose} className="h-11">
-                      <td className="px-6 text-[13px] font-medium text-[var(--text)]">{purpose}</td>
-                      <td className="px-6 text-[13px] tabular-nums text-[var(--accent-bright)]">{counts.granted}</td>
-                      <td className="px-6 text-[13px] tabular-nums text-[var(--danger)]">{counts.withdrawn}</td>
-                      <td className="px-6 text-[13px] tabular-nums text-[var(--warning)]">{counts.pending}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
+          <div className="p-6 space-y-5">
+            {summary &&
+              Object.entries(summary.by_purpose).map(([purpose, counts]) => {
+                const total = Math.max(1, counts.granted + counts.withdrawn + counts.pending);
+                const gPct = (counts.granted / total) * 100;
+                const wPct = (counts.withdrawn / total) * 100;
+                const pPct = (counts.pending / total) * 100;
+                return (
+                  <div key={purpose} className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                      <span className="font-medium text-[var(--text)] capitalize">
+                        {purpose.replace(/_/g, ' ')}
+                      </span>
+                      <div className="flex items-center gap-4 text-[12px] tabular-nums">
+                        <span className="text-[var(--accent-bright)]">{counts.granted} granted</span>
+                        <span className="text-[var(--danger)]">{counts.withdrawn} withdrawn</span>
+                        <span className="text-[var(--warning)]">{counts.pending} pending</span>
+                      </div>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full overflow-hidden flex gap-0.5 bg-[var(--inset)]">
+                      {gPct > 0 && <div className="h-full transition-all" style={{ width: `${gPct}%`, backgroundColor: 'var(--accent)' }} />}
+                      {wPct > 0 && <div className="h-full transition-all" style={{ width: `${wPct}%`, backgroundColor: 'var(--danger-fill)' }} />}
+                      {pPct > 0 && <div className="h-full transition-all" style={{ width: `${pPct}%`, backgroundColor: 'var(--warning-fill)' }} />}
+                    </div>
+                  </div>
+                );
+              })}
           </div>
         </Card>
       )}
@@ -358,23 +366,6 @@ export const ConsentPage: React.FC = () => {
           )}
         </Card>
       )}
-
-      <ConfirmDialog
-        open={pendingChange !== null}
-        onClose={() => setPendingChange(null)}
-        onConfirm={() => void handleConfirmChange()}
-        loading={busy}
-        tone={pendingChange?.action === 'withdraw' ? 'danger' : 'primary'}
-        title={`${pendingChange?.action === 'withdraw' ? 'Withdraw' : 'Grant'} consent`}
-        confirmLabel={pendingChange?.action === 'withdraw' ? 'Withdraw' : 'Grant'}
-        description={
-          <>
-            Save <strong>{pendingChange?.label}</strong> as{' '}
-            <strong>{pendingChange?.action === 'grant' ? 'granted' : 'withdrawn'}</strong> for{' '}
-            <span className="tabular-nums">{selectedCustomerId}</span> in SQLite?
-          </>
-        }
-      />
 
       <ConfirmDialog
         open={smsConfirmOpen}

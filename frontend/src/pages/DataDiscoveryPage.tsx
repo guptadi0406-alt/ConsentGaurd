@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Search } from 'lucide-react';
+import { AlertCircle, ArrowRight, Database, FileSearch, Layers, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchUserDiscovery,
@@ -126,21 +126,29 @@ export const DataDiscoveryPage: React.FC = () => {
           label="Stores matched"
           value={data ? `${data.storage_layers_matched} / 10` : loading ? '…' : '—'}
           hint={data?.scanned_at || data?.last_scanned_at ? formatDateTime(data.scanned_at ?? data.last_scanned_at) : undefined}
+          icon={<Layers className="w-3.5 h-3.5" />}
+          accent="blue"
         />
         <MetricCard
           label="Record hits"
           value={data ? data.total_records_matched : loading ? '…' : '—'}
           hint={`Customer ${selectedCustomerId}`}
+          icon={<Database className="w-3.5 h-3.5" />}
+          accent="emerald"
         />
         <MetricCard
           label="Field findings"
           value={data ? data.total_field_findings : loading ? '…' : '—'}
-          hint="Persisted in data_lineage"
+          hint="Mapped across storage layers"
+          icon={<FileSearch className="w-3.5 h-3.5" />}
+          accent="neutral"
         />
         <MetricCard
           label="Manual review items"
           value={data ? backupHits : loading ? '…' : '—'}
           hint={backupHits > 0 ? 'Immutable backup archive' : 'None flagged'}
+          icon={<AlertCircle className="w-3.5 h-3.5" />}
+          accent={backupHits > 0 ? 'amber' : 'neutral'}
         />
       </div>
 

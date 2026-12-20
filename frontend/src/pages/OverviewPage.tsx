@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, ArrowRight, CheckCircle2, Download, GitBranch, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Download, GitBranch, RefreshCw, Trash2, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchDashboardConsentStats,
@@ -22,7 +22,7 @@ import {
 } from '../components/ui/Primitives';
 
 export const OverviewPage: React.FC = () => {
-  const { navigate, refreshVersion, bumpRefresh, pushToast, liveApi, setArchDrawerOpen } = useApp();
+  const { navigate, refreshVersion, bumpRefresh, pushToast, liveApi, selectedCustomerId } = useApp();
 
   const [overview, setOverview] = useState<BackendDashboardOverview | null>(null);
   const [consentStats, setConsentStats] = useState<BackendConsentSummary | null>(null);
@@ -38,7 +38,7 @@ export const OverviewPage: React.FC = () => {
     const [ovRes, csRes, discRes, actRes] = await Promise.all([
       fetchDashboardOverview(),
       fetchDashboardConsentStats(),
-      fetchUserDiscovery('user_402'),
+      fetchUserDiscovery(selectedCustomerId),
       fetchDashboardRecentActivity(6),
     ]);
     setLoading(false);
@@ -51,7 +51,7 @@ export const OverviewPage: React.FC = () => {
     if (csRes.ok && csRes.data) setConsentStats(csRes.data);
     if (discRes.ok && discRes.data) setU402Discovery(discRes.data);
     if (actRes.ok && actRes.data) setRecentEvents(actRes.data);
-  }, []);
+  }, [selectedCustomerId]);
 
   useEffect(() => {
     void loadData();
@@ -59,14 +59,14 @@ export const OverviewPage: React.FC = () => {
 
   const handleScan = async () => {
     setScanning(true);
-    const res = await scanUserDiscovery('user_402');
+    const res = await scanUserDiscovery(selectedCustomerId);
     setScanning(false);
     if (res.ok && res.data) {
       setU402Discovery(res.data);
       bumpRefresh();
       pushToast({
         title: 'Scan completed',
-        description: `Found ${res.data.total_records_matched} records for user_402 across ${res.data.storage_layers_matched} stores.`,
+        description: `Found ${res.data.total_records_matched} records for ${selectedCustomerId} across ${res.data.storage_layers_matched} stores.`,
         tone: 'success',
       });
     } else {
@@ -122,7 +122,7 @@ export const OverviewPage: React.FC = () => {
     <div className="animate-fade-in">
       <PageHeader
         title="Overview"
-        subtitle="Live consent, storage, erasure, and security metrics from the SQLite backend."
+        subtitle="Real-time consent posture, data footprint, erasure progress, and security alerts."
         actions={
           <>
             <Button
@@ -131,7 +131,7 @@ export const OverviewPage: React.FC = () => {
               icon={<RefreshCw className="w-3.5 h-3.5" />}
               onClick={() => void handleScan()}
             >
-              Scan user_402
+              Scan {selectedCustomerId}
             </Button>
             <Button
               variant="primary"
@@ -192,21 +192,13 @@ export const OverviewPage: React.FC = () => {
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] cg-pulse-ring" />
                   DPDP Governance Active
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setArchDrawerOpen(true)}
-                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] transition-colors cursor-pointer"
-                >
-                  <Activity className="w-3.5 h-3.5" />
-                  Inspect Live Architecture Flow
-                </button>
               </div>
               <h2 className="text-[15px] font-semibold text-[var(--text)] mt-1">
                 End-to-End Privacy Lifecycle
               </h2>
               <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
                 {u402Discovery
-                  ? `user_402 currently spans ${u402Discovery.total_records_matched} records across ${u402Discovery.storage_layers_matched} storage layers.`
+                  ? `Active subject ${selectedCustomerId} spans ${u402Discovery.total_records_matched} records across ${u402Discovery.storage_layers_matched} storage layers.`
                   : 'Real-time discovery, consent propagation, cascading erasure, and hash-chained audit.'}
               </p>
             </div>
@@ -227,14 +219,14 @@ export const OverviewPage: React.FC = () => {
                 label: 'Data Lineage',
                 sub: 'Live graph',
                 icon: GitBranch,
-                onClick: () => navigate('lineage', 'user_402'),
+                onClick: () => navigate('lineage', selectedCustomerId),
               },
               {
                 step: '03',
                 label: 'Consent',
                 sub: 'Grant / revoke',
                 icon: CheckCircle2,
-                onClick: () => navigate('consent', 'user_402'),
+                onClick: () => navigate('consent', selectedCustomerId),
               },
               {
                 step: '04',
@@ -269,7 +261,9 @@ export const OverviewPage: React.FC = () => {
         <MetricCard
           label="Customers"
           value={overview ? formatNumber(overview.total_customers) : loading ? '…' : '—'}
-          hint={overview ? `${overview.minors_count} under 18` : 'From shop.db'}
+          hint={overview ? `${overview.minors_count} under 18` : 'Loading'}
+          icon={<Users className="w-3.5 h-3.5" />}
+          accent="blue"
           onClick={() => navigate('customers')}
         />
         <MetricCard
@@ -280,6 +274,8 @@ export const OverviewPage: React.FC = () => {
               ? `${grantedPct.toFixed(0)}% of ${granted + withdrawn + pending} recorded`
               : 'No choices recorded yet'
           }
+          icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+          accent="emerald"
           onClick={() => navigate('consent')}
         />
         <MetricCard
@@ -290,6 +286,8 @@ export const OverviewPage: React.FC = () => {
               ? `${overview.completed_erasures} done · ${overview.failed_erasures} failed`
               : 'Loading'
           }
+          icon={<Trash2 className="w-3.5 h-3.5" />}
+          accent="amber"
           onClick={() => navigate('erasure')}
         />
         <MetricCard
@@ -300,6 +298,8 @@ export const OverviewPage: React.FC = () => {
               ? `${overview.incidents_by_severity?.CRITICAL ?? 0} critical · ${overview.affected_customers} affected`
               : 'Loading'
           }
+          icon={<AlertTriangle className="w-3.5 h-3.5" />}
+          accent={overview && overview.security_incidents > 0 ? 'red' : 'neutral'}
           onClick={() => navigate('incidents')}
         />
       </div>
@@ -311,7 +311,7 @@ export const OverviewPage: React.FC = () => {
               <div>
                 <h3 className="text-[14px] font-semibold text-[var(--text)]">Customer consent</h3>
                 <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-                  Live totals persisted in SQLite consents table.
+                  Distribution of recorded purpose permissions.
                 </p>
               </div>
               <button
@@ -352,7 +352,7 @@ export const OverviewPage: React.FC = () => {
 
           <p className="mt-4 pt-3 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
             {consentStats
-              ? `${consentStats.total_events} consent events recorded · ${consentStats.marketing_list_rows} in marketing_list`
+              ? `${consentStats.total_events} consent events recorded · ${consentStats.marketing_list_rows} subscribed to marketing`
               : 'Grant or withdraw consent in the Consent page to update live totals.'}
           </p>
         </Card>
@@ -361,14 +361,14 @@ export const OverviewPage: React.FC = () => {
           <div>
             <div className="flex items-start justify-between gap-4 mb-3">
               <div>
-                <h3 className="text-[14px] font-semibold text-[var(--text)]">Where Ananya&apos;s data lives</h3>
+                <h3 className="text-[14px] font-semibold text-[var(--text)]">Subject data footprint</h3>
                 <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-                  Live discovery results for user_402 from backend storage scan.
+                  Discovered records for {selectedCustomerId} across storage layers.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => navigate('lineage', 'user_402')}
+                onClick={() => navigate('lineage', selectedCustomerId)}
                 className="inline-flex items-center gap-1 text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer shrink-0"
               >
                 Data flow
@@ -381,7 +381,7 @@ export const OverviewPage: React.FC = () => {
                 <button
                   key={item.label}
                   type="button"
-                  onClick={() => navigate('discovery', 'user_402')}
+                  onClick={() => navigate('discovery', selectedCustomerId)}
                   className="w-full h-11 flex items-center justify-between gap-3 hover:bg-[var(--surface-hover)] -mx-2 px-2 rounded transition-colors cursor-pointer text-left"
                   style={{ width: 'calc(100% + 16px)' }}
                 >
@@ -403,7 +403,7 @@ export const OverviewPage: React.FC = () => {
             <span>{analyticsCount === 0 ? 'No records found in analytics.' : `${analyticsCount} analytics records matched.`}</span>
             <button
               type="button"
-              onClick={() => navigate('discovery', 'user_402')}
+              onClick={() => navigate('discovery', selectedCustomerId)}
               className="text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
             >
               Inspect files
@@ -417,7 +417,7 @@ export const OverviewPage: React.FC = () => {
           <div>
             <h3 className="text-[14px] font-semibold text-[var(--text)]">Recent audit activity</h3>
             <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-              Latest entries from the SHA-256 hash-chained privacy_audit table.
+              Latest entries from the tamper-evident SHA-256 audit ledger.
             </p>
           </div>
           <div className="flex items-center gap-4">

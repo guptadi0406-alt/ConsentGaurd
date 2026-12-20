@@ -70,7 +70,7 @@ export const ArchitectureDrawer: React.FC = () => {
                 </span>
               </div>
               <p className="text-[11.5px] text-[var(--text-muted)]">
-                Visualizes how every UI action flows through FastAPI, storage layers, and the SHA-256 audit chain.
+                Visualizes how every UI action flows through the Python backend, storage layers, and the SHA-256 audit chain.
               </p>
             </div>
           </div>

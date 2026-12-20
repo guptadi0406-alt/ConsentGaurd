@@ -6,6 +6,8 @@ import {
   fetchDashboardOverview,
   fetchHealth,
   fetchIncidents,
+  getActiveActor,
+  setActiveActor,
   type BackendCustomerItem,
   type BackendDashboardOverview,
   type HealthData,
@@ -76,6 +78,9 @@ interface AppContextValue {
   archDrawerOpen: boolean;
   setArchDrawerOpen: (open: boolean) => void;
   archTraces: ArchitectureTrace[];
+
+  actor: { id: string; role: string };
+  setActor: (id: string, role: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -108,6 +113,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [revealPII, setRevealPII] = useState(false);
   const [archDrawerOpen, setArchDrawerOpen] = useState(false);
   const [archTraces, setArchTraces] = useState<ArchitectureTrace[]>([]);
+  const [actor, setActorState] = useState<{ id: string; role: string }>(() => getActiveActor());
+
+  const setActor = useCallback((id: string, role: string) => {
+    setActiveActor(id, role);
+    setActorState({ id, role });
+  }, []);
 
   useEffect(() => {
     return subscribeArchitectureTraces(setArchTraces);
@@ -289,6 +300,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       archDrawerOpen,
       setArchDrawerOpen,
       archTraces,
+      actor,
+      setActor,
     }),
     [
       routeState,
@@ -313,6 +326,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       revealPII,
       archDrawerOpen,
       archTraces,
+      actor,
+      setActor,
     ]
   );
 

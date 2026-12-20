@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronRight, RefreshCw, Search } from 'lucide-react';
+import { ChevronRight, Eye, EyeOff, RefreshCw, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchCustomers,
@@ -34,7 +34,7 @@ import { Drawer } from '../components/ui/Modal';
 type ProfileTab = 'overview' | 'consent' | 'data' | 'locations' | 'erasure';
 
 export const CustomersPage: React.FC = () => {
-  const { routeParam, navigate, revealPII, bumpRefresh, pushToast } = useApp();
+  const { routeParam, navigate, revealPII, setRevealPII, bumpRefresh, pushToast } = useApp();
 
   const [search, setSearch] = useState('');
   const [minorFilter, setMinorFilter] = useState<'all' | 'minor'>('all');
@@ -158,15 +158,28 @@ export const CustomersPage: React.FC = () => {
     {
       key: 'name',
       header: 'Customer',
-      render: (u) => (
-        <div className="min-w-[160px]">
-          <div className="text-[13px] font-medium text-[var(--text)] flex items-center gap-2">
-            <span>{u.name}</span>
-            {u.is_minor && <span className="text-[11px] font-normal text-[var(--warning)]">Under 18</span>}
+      render: (u) => {
+        const initials = u.name
+          .split(' ')
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((p) => p[0]?.toUpperCase() ?? '')
+          .join('') || 'C';
+        return (
+          <div className="min-w-[180px] flex items-center gap-2.5">
+            <span className="w-7 h-7 rounded-full bg-[var(--inset)] border border-[var(--border)] flex items-center justify-center text-[11px] font-medium text-[var(--text-secondary)] shrink-0">
+              {initials}
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-[var(--text)] flex items-center gap-2">
+                <span className="truncate">{u.name}</span>
+                {u.is_minor && <span className="text-[11px] font-normal text-[var(--warning)] shrink-0">Under 18</span>}
+              </div>
+              <div className="text-[12px] text-[var(--text-muted)] truncate">{u.city}</div>
+            </div>
           </div>
-          <div className="text-[12px] text-[var(--text-muted)]">{u.city}</div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'id',
@@ -206,20 +219,15 @@ export const CustomersPage: React.FC = () => {
     <div className="animate-fade-in">
       <PageHeader
         title="Customers"
-        subtitle="Live paginated records served from /api/privacy/customers (PII masked by default)."
+        subtitle="Search and inspect customer privacy profiles, consent choices, and data footprints."
         actions={
           <Button
-            variant="primary"
+            variant="secondary"
             size="sm"
-            onClick={() => {
-              setDrawerUserId('user_402');
-              setProfileTab('overview');
-              setLiveUser(null);
-              navigate('customers', 'user_402');
-              void loadProfile('user_402');
-            }}
+            icon={revealPII ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            onClick={() => setRevealPII(!revealPII)}
           >
-            Open user_402
+            {revealPII ? 'Mask PII' : 'Reveal PII'}
           </Button>
         }
       />
