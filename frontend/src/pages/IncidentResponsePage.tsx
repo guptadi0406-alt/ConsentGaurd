@@ -33,6 +33,7 @@ export const IncidentResponsePage: React.FC = () => {
   const [affectedTotal, setAffectedTotal] = useState(0);
   const [reports, setReports] = useState<BackendIncidentReports | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
+  const [noticeLang, setNoticeLang] = useState<'en' | 'hi'>('en');
   const [loading, setLoading] = useState(true);
 
   const loadDetail = useCallback(async (id: string) => {
@@ -246,15 +247,55 @@ export const IncidentResponsePage: React.FC = () => {
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-2.5">
-                        <h4 className="text-[13px] font-semibold text-[var(--text)]">Customer notification</h4>
+                        <h4 className="text-[13px] font-semibold text-[var(--text)]">
+                          {noticeLang === 'hi' ? 'ग्राहक सूचना (हिंदी)' : 'Customer notification'}
+                        </h4>
                         <DraftBadge />
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <Button variant="outline" size="xs" onClick={() => void copyText('Customer notice', reports.customer_notification_draft.text)}>
+                      <div className="flex items-center gap-2">
+                        <div
+                          role="group"
+                          aria-label="Customer notice language"
+                          className="inline-flex rounded-md border border-[var(--border)] bg-[var(--inset)] p-0.5 text-[11.5px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setNoticeLang('en')}
+                            className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                              noticeLang === 'en' ? 'bg-[var(--surface)] text-[var(--text)] font-medium' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            EN
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNoticeLang('hi')}
+                            className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                              noticeLang === 'hi' ? 'bg-[var(--surface)] text-[var(--text)] font-medium' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            हिंदी
+                          </button>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() =>
+                            void copyText(
+                              noticeLang === 'hi' ? 'Hindi customer notice' : 'Customer notice',
+                              noticeLang === 'hi' && reports.customer_notification_draft_hi
+                                ? reports.customer_notification_draft_hi.text
+                                : reports.customer_notification_draft.text
+                            )
+                          }
+                        >
                           Copy
                         </Button>
                         <a
-                          href={incidentReportDownloadUrl(selected.id, 'customer')}
+                          href={incidentReportDownloadUrl(
+                            selected.id,
+                            noticeLang === 'hi' ? 'customer_hi' : 'customer'
+                          )}
                           className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[12px] font-medium text-[var(--text)]"
                         >
                           <Download className="w-3 h-3" />
@@ -263,7 +304,9 @@ export const IncidentResponsePage: React.FC = () => {
                       </div>
                     </div>
                     <pre className="rounded-md border border-[var(--border)] bg-[var(--inset)] p-3.5 font-mono-code text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
-                      {reports.customer_notification_draft.text}
+                      {noticeLang === 'hi' && reports.customer_notification_draft_hi
+                        ? reports.customer_notification_draft_hi.text
+                        : reports.customer_notification_draft.text}
                     </pre>
                   </div>
 

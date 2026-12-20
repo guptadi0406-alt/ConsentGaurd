@@ -31,6 +31,11 @@ def post_execute(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...]
     return HttpResponse.ok(res, f"Erasure executed with status {res['status']}")
 
 
+def post_restore_demo(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...]) -> HttpResponse:
+    res = ctx.erasure.restore_demo_all(parts[3], actor=req.actor("dpo"))
+    return HttpResponse.ok(res, f"Demo snapshot restored for {res['user_id']} — request reset to PLANNED")
+
+
 def get_certificate(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...]) -> HttpResponse:
     fmt = ((req.query.get("format") or ["pdf"])[0]).lower()
     cert = ctx.certificates.get_or_generate_certificate(parts[4], actor=req.actor("dpo"))

@@ -111,7 +111,10 @@ class ServiceContainer:
     def __init__(self, config: AppConfig, db: Database) -> None:
         self.config = config
         self.db = db
-        self.audit = AuditService(db)
+        self.audit = AuditService(
+            db,
+            tamper_backup_path=config.certificates_dir.parent / "audit_tamper_backup.json",
+        )
         self.consents = ConsentService(db, self.audit, config)
         self.consent_mw = ConsentMiddleware(self.consents, self.audit)
         self.discovery = DiscoveryService(db, self.audit, config)

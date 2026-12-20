@@ -16,6 +16,7 @@ from backend.database.db import Database
 from backend.services.audit_service import AuditService
 from backend.utils.file_ops import safe_read_json
 from backend.utils.validators import (
+    build_phone_variants,
     build_subject_matchers,
     normalize_phone,
     relative_storage_path,
@@ -95,6 +96,46 @@ class DiscoveryService:
 
     def _rel(self, path: Path) -> str:
         return relative_storage_path(path, self.config.base_dir)
+
+    def _collision_shield(self, uid: str, user_row: Dict[str, Any] | None, email: str | None, phone: str | None) -> Dict[str, Any]:
+        """Compute live collision-safety stats showing why strict ID/email/phone matching matters."""
+        dup_names_row = self.db.query_one(
+            "SELECT COUNT(*) AS c FROM (SELECT lower(name) AS k FROM users WHERE name != 'ERASED_USER' GROUP BY k HAVING COUNT(*) > 1)"
+        )
+        dup_addrs_row = self.db.query_one(
+            "SELECT COUNT(*) AS c FROM (SELECT lower(address) AS k FROM users WHERE address != 'REDACTED' GROUP BY k HAVING COUNT(*) > 1)"
+        )
+        same_name_count = 0
+        same_addr_count = 0
+        if user_row:
+            uname = (user_row.get("name") or "").strip()
+            uaddr = (user_row.get("address") or "").strip()
+            if uname and uname != "ERASED_USER":
+                r = self.db.query_one(
+                    "SELECT COUNT(*) AS c FROM users WHERE id != ? AND lower(name) = lower(?)",
+                    (uid, uname),
+                )
+                same_name_count = int(r["c"]) if r else 0
+            if uaddr and uaddr != "REDACTED":
+                r = self.db.query_one(
+                    "SELECT COUNT(*) AS c FROM users WHERE id != ? AND lower(address) = lower(?)",
+                    (uid, uaddr),
+                )
+                same_addr_count = int(r["c"]) if r else 0
+        clean_phone = phone if phone and phone != "REDACTED" else ""
+        variants = build_phone_variants(clean_phone) if len(normalize_phone(clean_phone)) >= 10 else []
+        return {
+            "match_policy": "strict_id_email_phone_only",
+            "same_name_count": same_name_count,
+            "same_address_count": same_addr_count,
+            "global_duplicate_names": int(dup_names_row["c"]) if dup_names_row else 0,
+            "global_duplicate_addresses": int(dup_addrs_row["c"]) if dup_addrs_row else 0,
+            "phone_variants_checked": variants,
+            "false_positives_avoided_note": (
+                f"Matched strictly on user_id, exact email, and normalized 10-digit phone — "
+                f"never on name ({same_name_count} other user(s) share this name) or address ({same_addr_count} share this address)."
+            ),
+        }
 
     def scan_user(
         self,
@@ -423,6 +464,7 @@ class DiscoveryService:
             "total_field_findings": len(findings),
             "storage_summary": summary_list,
             "findings": findings,
+            "collision_shield": self._collision_shield(uid, user_row, email, phone),
         }
 
     def get_cached_discovery(self, user_id: str) -> Dict[str, Any]:
@@ -475,6 +517,7 @@ class DiscoveryService:
                         "sample_refs": [],
                     }
                 )
+        user_row = self.db.query_one("SELECT * FROM users WHERE id = ?", (uid,))
         return {
             "user_id": uid,
             "last_scanned_at": rows[0]["last_scanned_at"],
@@ -483,6 +526,12 @@ class DiscoveryService:
             "total_field_findings": len(rows),
             "storage_summary": summary_list,
             "findings": rows,
+            "collision_shield": self._collision_shield(
+                uid,
+                user_row,
+                user_row["email"] if user_row else None,
+                user_row["phone"] if user_row else None,
+            ),
         }
 
     def global_summary(self) -> Dict[str, Any]:

@@ -144,6 +144,54 @@ export const DataDiscoveryPage: React.FC = () => {
         />
       </div>
 
+      {data?.collision_shield && (
+        <Card className="mb-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-[13.5px] font-semibold text-[var(--text)]">False-positive collision shield</h3>
+                <InlineStatus tone="emerald" className="text-[11px]">strict ID / email / phone</InlineStatus>
+              </div>
+              <p className="text-[12.5px] text-[var(--text-secondary)] mt-1">
+                {data.collision_shield.false_positives_avoided_note}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[var(--text-muted)]">
+                <span>
+                  Database duplicates: <strong className="text-[var(--text)]">{data.collision_shield.global_duplicate_names}</strong> shared names ·{' '}
+                  <strong className="text-[var(--text)]">{data.collision_shield.global_duplicate_addresses}</strong> shared addresses
+                </span>
+                <span>
+                  This customer: <strong className="text-[var(--text)]">{data.collision_shield.same_name_count}</strong> same name ·{' '}
+                  <strong className="text-[var(--text)]">{data.collision_shield.same_address_count}</strong> same address
+                </span>
+              </div>
+            </div>
+            {data.collision_shield.phone_variants_checked.length > 0 && (
+              <div className="sm:max-w-[300px] shrink-0">
+                <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Phone formats matched ({data.collision_shield.phone_variants_checked.length})
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {data.collision_shield.phone_variants_checked.slice(0, 4).map((v) => (
+                    <span
+                      key={v}
+                      className="rounded border border-[var(--border)] bg-[var(--inset)] px-1.5 py-0.5 text-[10.5px] font-mono-code text-[var(--text-secondary)]"
+                    >
+                      {v}
+                    </span>
+                  ))}
+                  {data.collision_shield.phone_variants_checked.length > 4 && (
+                    <span className="text-[10.5px] text-[var(--text-muted)] self-center">
+                      +{data.collision_shield.phone_variants_checked.length - 4} more
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
       <Card padding="none" className="mb-5">
         <div className="px-5 py-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-[14px] font-semibold text-[var(--text)]">Storage summary</h3>

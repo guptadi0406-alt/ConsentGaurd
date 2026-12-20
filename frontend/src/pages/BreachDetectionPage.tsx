@@ -3,11 +3,14 @@ import { useApp } from '../context/AppContext';
 import {
   fetchBreachEvents,
   fetchBreachSummary,
+  parseMiddlewareTrace,
   scanAccessLogsApi,
   triggerSeedBulkExport,
   type BackendAccessEvent,
   type BackendBreachSummary,
+  type MiddlewareTrace,
 } from '../lib/api';
+import { MiddlewareTracePanel } from '../components/MiddlewareTracePanel';
 import { formatDateTime } from '../lib/format';
 import {
   Button,
@@ -34,6 +37,7 @@ export const BreachDetectionPage: React.FC = () => {
     incidentIds: string[];
     error: string | null;
     table: string;
+    trace: MiddlewareTrace | null;
   } | null>(null);
 
   const load = useCallback(async () => {
@@ -79,6 +83,7 @@ export const BreachDetectionPage: React.FC = () => {
         incidentIds,
         error: null,
         table: exportTable,
+        trace: parseMiddlewareTrace(res.headers),
       });
       await load();
       bumpRefresh();
@@ -97,6 +102,7 @@ export const BreachDetectionPage: React.FC = () => {
         incidentIds: [],
         error: res.error,
         table: exportTable,
+        trace: parseMiddlewareTrace(res.headers),
       });
       pushToast({ title: 'Export failed', description: res.error ?? 'Error', tone: 'error' });
     }
@@ -125,21 +131,24 @@ export const BreachDetectionPage: React.FC = () => {
       />
 
       {lastResult && (
-        <div className="mb-5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-          <span className="text-[var(--text)]">
-            {lastResult.ok
-              ? `HTTP ${lastResult.status}: returned ${lastResult.rowCount} rows from ${lastResult.table}. ${
-                  lastResult.incidentIds.length
-                    ? `Server triggered ${lastResult.incidentIds.join(', ')}.`
-                    : 'No rule fired.'
-                }`
-              : `Error: ${lastResult.error}`}
-          </span>
-          {lastResult.incidentIds[0] && (
-            <Button variant="outline" size="xs" onClick={() => navigate('incidents', lastResult.incidentIds[0])}>
-              Inspect {lastResult.incidentIds[0]}
-            </Button>
-          )}
+        <div className="mb-5 space-y-2.5">
+          <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+            <span className="text-[var(--text)]">
+              {lastResult.ok
+                ? `HTTP ${lastResult.status}: returned ${lastResult.rowCount} rows from ${lastResult.table}. ${
+                    lastResult.incidentIds.length
+                      ? `Server triggered ${lastResult.incidentIds.join(', ')}.`
+                      : 'No rule fired.'
+                  }`
+                : `Error: ${lastResult.error}`}
+            </span>
+            {lastResult.incidentIds[0] && (
+              <Button variant="outline" size="xs" onClick={() => navigate('incidents', lastResult.incidentIds[0])}>
+                Inspect {lastResult.incidentIds[0]}
+              </Button>
+            )}
+          </div>
+          {lastResult.trace && <MiddlewareTracePanel trace={lastResult.trace} />}
         </div>
       )}
 

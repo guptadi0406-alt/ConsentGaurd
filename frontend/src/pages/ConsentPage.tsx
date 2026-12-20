@@ -1,17 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
+  fetchConsentFairnessAudit,
   fetchConsentHistory,
   fetchConsentSummary,
   fetchUserConsent,
   grantConsentApi,
+  parseMiddlewareTrace,
   sendSeedMarketingSms,
   withdrawConsentApi,
   type BackendConsentEvent,
+  type BackendConsentFairnessAudit,
   type BackendConsentItem,
   type BackendConsentSummary,
   type MarketingSendResult,
+  type MiddlewareTrace,
 } from '../lib/api';
+import { MiddlewareTracePanel } from '../components/MiddlewareTracePanel';
 import { formatDateTime } from '../lib/format';
 import {
   Button,
@@ -22,6 +27,34 @@ import {
   Tabs,
 } from '../components/ui/Primitives';
 import { ConfirmDialog, Modal } from '../components/ui/Modal';
+
+const HI_PURPOSES: Record<string, { label: string; description: string; fields: string }> = {
+  order_fulfilment: {
+    label: 'ऑर्डर डिलीवरी (Order Fulfilment)',
+    description: 'खरीदे गए सामान को आपके पते पर पहुँचाने के लिए ऑर्डर, पता और फ़ोन नंबर का उपयोग करें।',
+    fields: 'नाम, डिलीवरी पता, फ़ोन नंबर, पिनकोड, ऑर्डर इतिहास',
+  },
+  customer_support: {
+    label: 'ग्राहक सहायता (Customer Support)',
+    description: 'आपके सहायता अनुरोधों और शिकायतों को हल करने के लिए संपर्क जानकारी और संदेश का उपयोग करें।',
+    fields: 'नाम, ईमेल, फ़ोन नंबर, टिकट संदेश',
+  },
+  marketing: {
+    label: 'मार्केटिंग संदेश (Marketing)',
+    description: 'प्रचार संदेश, ऑफ़र और त्योहार संबंधी अपडेट SMS या ईमेल द्वारा भेजें।',
+    fields: 'नाम, ईमेल, फ़ोन नंबर, श्रेणी',
+  },
+  analytics: {
+    label: 'विश्लेषण और सुधार (Analytics)',
+    description: 'ऐप के उपयोग, डिवाइस और पसंद को समझकर अनुभव बेहतर बनाने की अनुमति दें।',
+    fields: 'ग्राहक आईडी, डिवाइस, शहर, ईवेंट',
+  },
+  third_party_sharing: {
+    label: 'तीसरे पक्ष से साझाकरण (Third-Party Sharing)',
+    description: 'केवल सीमित संपर्क जानकारी अधिकृत बाहरी भागीदारों के साथ साझा करें।',
+    fields: 'नाम, शहर, पिनकोड, फ़ोन नंबर',
+  },
+};
 
 export const ConsentPage: React.FC = () => {
   const {
@@ -34,9 +67,11 @@ export const ConsentPage: React.FC = () => {
   } = useApp();
 
   const [tab, setTab] = useState<'portal' | 'summary' | 'test'>('portal');
+  const [lang, setLang] = useState<'en' | 'hi'>('en');
   const [consents, setConsents] = useState<BackendConsentItem[]>([]);
   const [isMinor, setIsMinor] = useState(false);
   const [summary, setSummary] = useState<BackendConsentSummary | null>(null);
+  const [fairness, setFairness] = useState<BackendConsentFairnessAudit | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -56,17 +91,23 @@ export const ConsentPage: React.FC = () => {
     status: number;
     data: MarketingSendResult | null;
     error: string | null;
+    trace: MiddlewareTrace | null;
   } | null>(null);
 
   const loadData = useCallback(async (uid: string) => {
     setLoading(true);
-    const [uRes, sRes] = await Promise.all([fetchUserConsent(uid), fetchConsentSummary()]);
+    const [uRes, sRes, fRes] = await Promise.all([
+      fetchUserConsent(uid),
+      fetchConsentSummary(),
+      fetchConsentFairnessAudit(),
+    ]);
     setLoading(false);
     if (uRes.ok && uRes.data) {
       setConsents(uRes.data.consents);
       setIsMinor(uRes.data.is_minor);
     }
     if (sRes.ok && sRes.data) setSummary(sRes.data);
+    if (fRes.ok && fRes.data) setFairness(fRes.data);
   }, []);
 
   useEffect(() => {
@@ -116,7 +157,14 @@ export const ConsentPage: React.FC = () => {
     setSmsLoading(true);
     const res = await sendSeedMarketingSms(selectedCustomerId);
     setSmsLoading(false);
-    setSmsResult({ ok: res.ok, status: res.status, data: res.data, error: res.error });
+    setSmsResult({
+      ok: res.ok,
+      status: res.status,
+      data: res.data,
+      error: res.error,
+      trace: parseMiddlewareTrace(res.headers),
+    });
+    void loadData(selectedCustomerId);
     bumpRefresh();
     if (res.ok) {
       pushToast({
@@ -176,85 +224,158 @@ export const ConsentPage: React.FC = () => {
       />
 
       {tab === 'portal' && (
-        <Card padding="none" className="max-w-[920px]">
+        <div className="space-y-5 max-w-[920px]">
+        <Card padding="none">
           <div className="px-6 py-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[15px] font-semibold text-[var(--text)]">
                 {selectedCustomerId}
                 {isMinor && (
                   <span className="ml-2 text-[12px] font-normal text-[var(--warning)]">
-                    Under 18 — parental consent enforced for marketing
+                    {lang === 'hi'
+                      ? '18 वर्ष से कम — मार्केटिंग के लिए अभिभावक की सहमति आवश्यक'
+                      : 'Under 18 — parental consent enforced for marketing'}
                   </span>
                 )}
               </div>
               <div className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-                Changes persist immediately to SQLite and affect protected backend endpoints.
+                {lang === 'hi'
+                  ? 'बदलाव तुरंत SQLite में सहेजे जाते हैं और सुरक्षित API एंडपॉइंट्स पर लागू होते हैं।'
+                  : 'Changes persist immediately to SQLite and affect protected backend endpoints.'}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setTab('test')}
-              className="text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap"
-            >
-              Test marketing SMS →
-            </button>
+            <div className="flex items-center gap-3">
+              <div
+                role="group"
+                aria-label="Notice language"
+                className="inline-flex rounded-md border border-[var(--border)] bg-[var(--inset)] p-0.5 text-[12px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLang('en')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    lang === 'en' ? 'bg-[var(--surface)] text-[var(--text)] font-medium' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  EN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang('hi')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    lang === 'hi' ? 'bg-[var(--surface)] text-[var(--text)] font-medium' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  हिंदी
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('test')}
+                className="text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'hi' ? 'मार्केटिंग SMS जाँचें →' : 'Test marketing SMS →'}
+              </button>
+            </div>
           </div>
 
           <div className="divide-y divide-[var(--border-subtle)]">
             {loading && consents.length === 0 ? (
-              <div className="px-6 py-8 text-[13px] text-[var(--text-muted)]">Loading consent state…</div>
+              <div className="px-6 py-8 text-[13px] text-[var(--text-muted)]">
+                {lang === 'hi' ? 'सहमति स्थिति लोड हो रही है…' : 'Loading consent state…'}
+              </div>
             ) : (
-              consents.map((c) => (
+              consents.map((c) => {
+                const hi = HI_PURPOSES[c.purpose];
+                const title = lang === 'hi' && hi ? hi.label : c.label;
+                const desc = lang === 'hi' && hi ? hi.description : c.description;
+                const fields = lang === 'hi' && hi ? hi.fields : c.data_fields.join(', ');
+                const statusLabel =
+                  lang === 'hi'
+                    ? c.status === 'granted' ? 'दी गई' : c.status === 'withdrawn' ? 'वापस ली गई' : 'लंबित'
+                    : c.status === 'granted' ? 'Granted' : c.status === 'withdrawn' ? 'Withdrawn' : 'Pending';
+                return (
                 <div key={c.purpose} className="px-6 py-4.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center flex-wrap gap-3">
-                      <span className="text-[13.5px] font-medium text-[var(--text)]">{c.label}</span>
+                      <span className="text-[13.5px] font-medium text-[var(--text)]">{title}</span>
                       <InlineStatus
                         tone={c.status === 'granted' ? 'emerald' : c.status === 'withdrawn' ? 'red' : 'amber'}
                         className="text-[12px]"
                       >
-                        {c.status === 'granted' ? 'Granted' : c.status === 'withdrawn' ? 'Withdrawn' : 'Pending'}
+                        {statusLabel}
                       </InlineStatus>
                     </div>
-                    <p className="text-[13px] text-[var(--text-secondary)] mt-1 leading-relaxed">{c.description}</p>
+                    <p className="text-[13px] text-[var(--text-secondary)] mt-1 leading-relaxed">{desc}</p>
                     <div className="mt-1.5 flex items-center flex-wrap gap-x-3 gap-y-1 text-[12px] text-[var(--text-muted)]">
-                      <span>Uses: {c.data_fields.join(', ')}</span>
-                      {c.updated_at && <span>Updated {formatDateTime(c.updated_at)}</span>}
+                      <span>{lang === 'hi' ? 'उपयोग किए गए डेटा:' : 'Uses:'} {fields}</span>
+                      {c.updated_at && <span>{lang === 'hi' ? 'अद्यतन:' : 'Updated'} {formatDateTime(c.updated_at)}</span>}
                       <button
                         type="button"
-                        onClick={() => void openHistory(c.purpose, c.label)}
+                        onClick={() => void openHistory(c.purpose, title)}
                         className="text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline cursor-pointer"
                       >
-                        History
+                        {lang === 'hi' ? 'इतिहास' : 'History'}
                       </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0" role="group" aria-label={`Controls for ${c.label}`}>
+                  <div className="flex items-center gap-2 shrink-0" role="group" aria-label={`Controls for ${title}`}>
                     <Button
                       variant="outline"
                       size="sm"
-                      className="w-[84px]"
+                      className={lang === 'hi' ? 'w-[100px]' : 'w-[84px]'}
                       disabled={c.status === 'granted'}
-                      onClick={() => setPendingChange({ purpose: c.purpose, label: c.label, action: 'grant' })}
+                      onClick={() => setPendingChange({ purpose: c.purpose, label: title, action: 'grant' })}
                     >
-                      Grant
+                      {lang === 'hi' ? 'अनुमति दें' : 'Grant'}
                     </Button>
                     <Button
                       variant="outline"
                       size="sm"
-                      className="w-[84px]"
+                      className={lang === 'hi' ? 'w-[100px]' : 'w-[84px]'}
                       disabled={c.status === 'withdrawn'}
-                      onClick={() => setPendingChange({ purpose: c.purpose, label: c.label, action: 'withdraw' })}
+                      onClick={() => setPendingChange({ purpose: c.purpose, label: title, action: 'withdraw' })}
                     >
-                      Withdraw
+                      {lang === 'hi' ? 'वापस लें' : 'Withdraw'}
                     </Button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </Card>
+
+        {fairness && (
+          <Card padding="none">
+            <div className="px-6 py-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-[14px] font-semibold text-[var(--text)]">Consent fairness self-audit</h3>
+                <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                  Equal-friction checks countering &ldquo;when every click says yes&rdquo; dark patterns.
+                </p>
+              </div>
+              <InlineStatus tone={fairness.score_passed === fairness.score_total ? 'emerald' : 'amber'}>
+                {fairness.score_passed} / {fairness.score_total} passing
+              </InlineStatus>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:gap-px bg-[var(--border-subtle)]">
+              {fairness.checks.map((chk) => (
+                <div key={chk.id} className="bg-[var(--surface)] px-5 py-3 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-[var(--text)]">{chk.label}</div>
+                    <p className="text-[12px] text-[var(--text-muted)] mt-0.5">{chk.evidence}</p>
+                  </div>
+                  <InlineStatus tone={chk.status === 'PASS' ? 'emerald' : 'amber'} className="text-[11px] shrink-0">
+                    {chk.status}
+                  </InlineStatus>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+        </div>
       )}
 
       {tab === 'summary' && (
@@ -354,6 +475,7 @@ export const ConsentPage: React.FC = () => {
               <pre className="rounded-md border border-[var(--border)] bg-[var(--inset)] p-3 font-mono-code text-[11.5px] text-[var(--text-secondary)] overflow-x-auto">
                 {smsResult.error ? smsResult.error : JSON.stringify(smsResult.data, null, 2)}
               </pre>
+              {smsResult.trace && <MiddlewareTracePanel trace={smsResult.trace} className="mt-3" />}
             </div>
           )}
         </Card>

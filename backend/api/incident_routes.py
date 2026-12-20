@@ -40,6 +40,13 @@ def get_report(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...]) 
             content_type="text/plain; charset=utf-8",
             filename=f"{parts[3]}-customer-notice-DRAFT.txt",
         )
+    if download == "customer_hi":
+        return HttpResponse.binary(
+            200,
+            reports["customer_notification_draft_hi"]["text"].encode("utf-8"),
+            content_type="text/plain; charset=utf-8",
+            filename=f"{parts[3]}-customer-notice-HI-DRAFT.txt",
+        )
     if download == "regulator":
         return HttpResponse.binary(
             200,

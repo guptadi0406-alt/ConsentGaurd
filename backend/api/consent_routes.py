@@ -42,3 +42,7 @@ def get_history(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...])
 
 def get_summary(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
     return HttpResponse.ok(ctx.consents.summary(), "Consent summary retrieved")
+
+
+def get_fairness_audit(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
+    return HttpResponse.ok(ctx.consents.fairness_audit(), "Consent fairness audit computed")

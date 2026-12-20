@@ -85,7 +85,7 @@ class AccessMonitor:
         }
 
         audit_type = "BULK_EXPORT" if "EXPORT" in event["action"] else "DATA_ACCESS"
-        self.audit.record(
+        audit_ev = self.audit.record(
             event_type=audit_type,
             actor=clean_actor,
             payload={
@@ -101,4 +101,15 @@ class AccessMonitor:
         )
 
         incidents = self.breach.evaluate_access_event(event) if evaluate_breach else []
-        return {"access_event": event, "incidents_triggered": [i["id"] for i in incidents]}
+        return {
+            "access_event": event,
+            "audit_event_id": audit_ev["event_id"],
+            "incidents_triggered": [i["id"] for i in incidents],
+            "rules_triggered": sorted(
+                {
+                    r["rule_id"]
+                    for i in incidents
+                    for r in ((i.get("evidence") or {}).get("matched_rules") or [{"rule_id": i["rule_id"]}])
+                }
+            ),
+        }

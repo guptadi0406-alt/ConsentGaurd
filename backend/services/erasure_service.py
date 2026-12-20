@@ -21,7 +21,7 @@ from backend.utils.file_ops import (
     create_controlled_backup,
     safe_read_json,
 )
-from backend.utils.hashing import anonymisation_token
+from backend.utils.hashing import anonymisation_token, canonical_json, sha256_hex
 from backend.utils.validators import (
     build_subject_matchers,
     normalize_phone,
@@ -147,6 +147,485 @@ class ErasureService:
                 if not dest.exists():
                     shutil.copytree(src_dir, dest)
 
+    def _other_customers_fingerprint(
+        self,
+        uid: str,
+        email_clean: str,
+        norm_phone: str,
+    ) -> Dict[str, Any]:
+        """Compute counts & SHA-256 checksum across all unrelated customer rows."""
+        other_users = self.db.query_all("SELECT id, name, email, phone, dob, city, pincode, address FROM users WHERE id != ? ORDER BY id ASC", (uid,))
+        other_orders = self.db.query_all("SELECT id, user_id, item, amount, status, ship_address, ship_phone FROM orders WHERE user_id != ? ORDER BY id ASC", (uid,))
+        other_tickets = self.db.query_all("SELECT id, user_id, subject, message FROM tickets WHERE user_id != ? ORDER BY id ASC", (uid,))
+        mkt_all = self.db.query_all("SELECT email, name, phone, segment FROM marketing_list ORDER BY email ASC, phone ASC")
+        other_mkt = [
+            m for m in mkt_all
+            if not (
+                (email_clean and (m.get("email") or "").strip().lower() == email_clean)
+                or (norm_phone and normalize_phone(m.get("phone")) == norm_phone)
+            )
+        ]
+        digest = sha256_hex(
+            canonical_json(
+                {
+                    "users": other_users,
+                    "orders": other_orders,
+                    "tickets": other_tickets,
+                    "marketing": other_mkt,
+                }
+            )
+        )
+        return {
+            "users_count": len(other_users),
+            "orders_count": len(other_orders),
+            "tickets_count": len(other_tickets),
+            "marketing_count": len(other_mkt),
+            "checksum": digest,
+        }
+
+    def _capture_full_snapshot(
+        self,
+        request_id: str,
+        uid: str,
+        matchers: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Persist a complete pre-erasure DB + sample snapshot for diffing and demo reset."""
+        snap_dir = self.config.demo_backup_restore_dir / request_id
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        db_snap_path = snap_dir / "db_snapshot.json"
+        if db_snap_path.exists():
+            existing = safe_read_json(db_snap_path, default=None)
+            if isinstance(existing, dict):
+                return existing
+
+        email_clean = matchers["email"]
+        email_re = matchers["email_re"]
+        norm_phone = matchers["norm_phone"]
+        phone_re = matchers["phone_re"]
+        uid_re = matchers["uid_re"]
+
+        user_row = self.db.query_one("SELECT * FROM users WHERE id = ?", (uid,))
+        orders_rows = self.db.query_all("SELECT * FROM orders WHERE user_id = ? ORDER BY id ASC", (uid,))
+        tickets_rows = self.db.query_all("SELECT * FROM tickets WHERE user_id = ? ORDER BY id ASC", (uid,))
+        mkt_all = self.db.query_all("SELECT email, name, phone, segment FROM marketing_list")
+        marketing_rows = [
+            m for m in mkt_all
+            if (email_clean and (m.get("email") or "").strip().lower() == email_clean)
+            or (norm_phone and normalize_phone(m.get("phone")) == norm_phone)
+        ]
+        consents_rows = self.db.query_all("SELECT * FROM consents WHERE user_id = ? ORDER BY purpose ASC", (uid,))
+
+        app_log_sample = None
+        app_log_hits = 0
+        if self.config.app_log_path.exists():
+            with self.config.app_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if (
+                        uid_re.search(line)
+                        or (email_re and email_re.search(line))
+                        or (phone_re and phone_re.search(line))
+                    ):
+                        app_log_hits += 1
+                        if app_log_sample is None:
+                            app_log_sample = line.strip()[:180]
+
+        access_log_sample = None
+        access_log_hits = 0
+        if self.config.access_log_path.exists():
+            with self.config.access_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if uid_re.search(line):
+                        access_log_hits += 1
+                        if access_log_sample is None:
+                            access_log_sample = line.strip()[:180]
+
+        cache_obj = safe_read_json(self.config.cache_path, default={})
+        cache_sample = None
+        if isinstance(cache_obj, dict) and uid in cache_obj:
+            entry = cache_obj[uid]
+            cache_sample = {
+                "key": uid,
+                "name": entry.get("name") if isinstance(entry, dict) else None,
+                "email": entry.get("email") if isinstance(entry, dict) else None,
+            }
+
+        export_sample = None
+        export_hits = 0
+        if self.config.exports_dir.exists():
+            for p in sorted(self.config.exports_dir.glob("*.json")):
+                arr = safe_read_json(p, default=[])
+                if not isinstance(arr, list):
+                    continue
+                for row in arr:
+                    if isinstance(row, dict) and (
+                        row.get("user_id") == uid
+                        or (norm_phone and normalize_phone(row.get("ship_phone")) == norm_phone)
+                    ):
+                        export_hits += 1
+                        if export_sample is None:
+                            export_sample = {
+                                "order_id": row.get("order_id"),
+                                "user_id": row.get("user_id"),
+                                "amount": row.get("amount"),
+                                "ship_address": row.get("ship_address"),
+                                "ship_phone": row.get("ship_phone"),
+                            }
+
+        backup_sample = None
+        backup_hits = 0
+        if self.config.backups_dir.exists():
+            for p in sorted(self.config.backups_dir.glob("*.json")):
+                arr = safe_read_json(p, default=[])
+                if not isinstance(arr, list):
+                    continue
+                for row in arr:
+                    if isinstance(row, dict) and (
+                        row.get("id") == uid
+                        or (email_clean and (row.get("email") or "").strip().lower() == email_clean)
+                        or (norm_phone and normalize_phone(row.get("phone")) == norm_phone)
+                    ):
+                        backup_hits += 1
+                        if backup_sample is None:
+                            backup_sample = {
+                                "id": row.get("id"),
+                                "name": row.get("name"),
+                                "email": row.get("email"),
+                                "phone": row.get("phone"),
+                            }
+
+        snapshot = {
+            "captured_at": utc_now_iso(),
+            "user_id": uid,
+            "user_row": user_row,
+            "orders_rows": orders_rows,
+            "tickets_rows": tickets_rows,
+            "marketing_rows": marketing_rows,
+            "consents_rows": consents_rows,
+            "file_samples": {
+                "app_log_hits": app_log_hits,
+                "app_log_sample": app_log_sample,
+                "access_log_hits": access_log_hits,
+                "access_log_sample": access_log_sample,
+                "cache_sample": cache_sample,
+                "export_hits": export_hits,
+                "export_sample": export_sample,
+                "backup_hits": backup_hits,
+                "backup_sample": backup_sample,
+            },
+            "other_customers_before": self._other_customers_fingerprint(uid, email_clean, norm_phone),
+        }
+        atomic_write_json(db_snap_path, snapshot)
+        return snapshot
+
+    def _build_erasure_diff(
+        self,
+        uid: str,
+        anon_id: str,
+        snapshot: Dict[str, Any],
+        matchers: Dict[str, Any],
+        tasks: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Compare pre-erasure snapshot against live post-erasure DB and file state."""
+        task_map = {t["storage_type"]: t for t in tasks}
+        fs = snapshot.get("file_samples") or {}
+        items: List[Dict[str, Any]] = []
+
+        # sqlite_users
+        u_before = snapshot.get("user_row") or {}
+        u_after = self.db.query_one("SELECT * FROM users WHERE id = ?", (uid,)) or {}
+        if u_before:
+            items.append({
+                "storage_type": "sqlite_users",
+                "label": "Users table (shop.db:users)",
+                "action": "Anonymised in place",
+                "before": f"id={u_before.get('id')} | name={u_before.get('name')} | email={u_before.get('email')} | phone={u_before.get('phone')} | city={u_before.get('city')}",
+                "after": f"id={u_after.get('id')} | name={u_after.get('name')} | email={u_after.get('email')} | phone={u_after.get('phone')} | city={u_after.get('city')}",
+                "status": (task_map.get("sqlite_users") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "Primary key preserved so orders/tickets foreign keys stay valid.",
+            })
+
+        # sqlite_orders
+        o_before = snapshot.get("orders_rows") or []
+        o_after = self.db.query_all("SELECT * FROM orders WHERE user_id = ? ORDER BY id ASC", (uid,))
+        if o_before:
+            ob = o_before[0]
+            oa = o_after[0] if o_after else {}
+            items.append({
+                "storage_type": "sqlite_orders",
+                "label": f"Orders table ({len(o_before)} rows)",
+                "action": "Shipping PII redacted",
+                "before": f"order#{ob.get('id')} | amount=INR {ob.get('amount')} | ship_address={ob.get('ship_address')} | ship_phone={ob.get('ship_phone')}",
+                "after": f"order#{oa.get('id')} | amount=INR {oa.get('amount')} | ship_address={oa.get('ship_address')} | ship_phone={oa.get('ship_phone')}",
+                "status": (task_map.get("sqlite_orders") or {}).get("status", "UNKNOWN"),
+                "preserved_note": f"All {len(o_after)} order rows & transaction amounts kept intact.",
+            })
+
+        # sqlite_tickets
+        t_before = snapshot.get("tickets_rows") or []
+        t_after = self.db.query_all("SELECT * FROM tickets WHERE user_id = ? ORDER BY id ASC", (uid,))
+        if t_before:
+            tb = t_before[0]
+            ta = t_after[0] if t_after else {}
+            items.append({
+                "storage_type": "sqlite_tickets",
+                "label": f"Tickets table ({len(t_before)} rows)",
+                "action": "Message redacted",
+                "before": f"ticket#{tb.get('id')} | message={str(tb.get('message') or '')[:100]}",
+                "after": f"ticket#{ta.get('id')} | message={ta.get('message')}",
+                "status": (task_map.get("sqlite_tickets") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "Ticket ID & category metadata retained.",
+            })
+
+        # sqlite_marketing
+        m_before = snapshot.get("marketing_rows") or []
+        if m_before:
+            mb = m_before[0]
+            items.append({
+                "storage_type": "sqlite_marketing",
+                "label": f"Marketing list ({len(m_before)} rows)",
+                "action": "Row deleted",
+                "before": f"name={mb.get('name')} | email={mb.get('email')} | phone={mb.get('phone')} | segment={mb.get('segment')}",
+                "after": "[ROW DELETED — 0 matching rows remaining]",
+                "status": (task_map.get("sqlite_marketing") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "Only matching customer row removed; unrelated subscribers intact.",
+            })
+
+        # app_log
+        if fs.get("app_log_sample"):
+            redacted_line = None
+            if self.config.app_log_path.exists():
+                with self.config.app_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        if "[REDACTED_BY_ERASURE]" in line and line[:19] == str(fs["app_log_sample"])[:19]:
+                            redacted_line = line.strip()[:180]
+                            break
+            items.append({
+                "storage_type": "app_log",
+                "label": f"Application log ({fs.get('app_log_hits', 0)} lines)",
+                "action": "Line-level redaction",
+                "before": fs["app_log_sample"],
+                "after": redacted_line or "user=[REDACTED_USER] pii=[REDACTED_BY_ERASURE]",
+                "status": (task_map.get("app_log") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "Timestamps, event names, and unrelated log lines kept intact.",
+            })
+
+        # access_log
+        if fs.get("access_log_sample"):
+            tok_line = None
+            if self.config.access_log_path.exists():
+                with self.config.access_log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        if anon_id in line:
+                            tok_line = line.strip()[:180]
+                            break
+            items.append({
+                "storage_type": "access_log",
+                "label": f"Access log ({fs.get('access_log_hits', 0)} lines)",
+                "action": "ID pseudonymised",
+                "before": fs["access_log_sample"],
+                "after": tok_line or fs["access_log_sample"].replace(uid, anon_id),
+                "status": (task_map.get("access_log") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "Security audit trail preserved with pseudonymised subject token.",
+            })
+
+        # cache
+        if fs.get("cache_sample"):
+            cs = fs["cache_sample"]
+            cache_after = safe_read_json(self.config.cache_path, default={})
+            still_present = isinstance(cache_after, dict) and uid in cache_after
+            items.append({
+                "storage_type": "cache",
+                "label": "Session cache (JSON)",
+                "action": "Key evicted",
+                "before": f"cache[{cs['key']}] = {{ name: {cs.get('name')}, email: {cs.get('email')} }}",
+                "after": "STILL PRESENT (error)" if still_present else f"cache[{cs['key']}] -> [KEY EVICTED]",
+                "status": (task_map.get("cache") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "All other active user session keys untouched.",
+            })
+
+        # exports
+        if fs.get("export_sample"):
+            eb = fs["export_sample"]
+            after_sample = None
+            if self.config.exports_dir.exists():
+                for p in sorted(self.config.exports_dir.glob("*.json")):
+                    arr = safe_read_json(p, default=[])
+                    if isinstance(arr, list):
+                        for row in arr:
+                            if isinstance(row, dict) and row.get("order_id") == eb.get("order_id"):
+                                after_sample = row
+                                break
+            items.append({
+                "storage_type": "exports",
+                "label": f"Orders export JSON ({fs.get('export_hits', 0)} rows)",
+                "action": "Export row anonymised",
+                "before": f"order_id={eb.get('order_id')} | user_id={eb.get('user_id')} | amount=INR {eb.get('amount')} | ship_phone={eb.get('ship_phone')}",
+                "after": (
+                    f"order_id={after_sample.get('order_id')} | user_id={after_sample.get('user_id')} | amount=INR {after_sample.get('amount')} | ship_phone={after_sample.get('ship_phone')}"
+                    if after_sample else "[UPDATED]"
+                ),
+                "status": (task_map.get("exports") or {}).get("status", "UNKNOWN"),
+                "preserved_note": "Export row count & totals preserved; PII stripped.",
+            })
+
+        # backups
+        if fs.get("backup_sample"):
+            bb = fs["backup_sample"]
+            items.append({
+                "storage_type": "backups",
+                "label": f"Backup archive ({fs.get('backup_hits', 0)} snapshot row)",
+                "action": "Flagged MANUAL_REVIEW",
+                "before": f"id={bb.get('id')} | name={bb.get('name')} | email={bb.get('email')} | phone={bb.get('phone')}",
+                "after": f"UNCHANGED — immutable archive requires manual review / restore-time suppression",
+                "status": "MANUAL_REVIEW",
+                "preserved_note": "Honest limitation: immutable backups are never silently deleted.",
+            })
+
+        before_fp = snapshot.get("other_customers_before") or {}
+        after_fp = self._other_customers_fingerprint(uid, matchers["email"], matchers["norm_phone"])
+        untouched = bool(before_fp.get("checksum") and before_fp.get("checksum") == after_fp.get("checksum"))
+
+        return {
+            "captured_at": snapshot.get("captured_at"),
+            "other_customers": {
+                "total_other_users": after_fp["users_count"],
+                "users_untouched_count": after_fp["users_count"] if untouched else 0,
+                "orders_untouched_count": after_fp["orders_count"],
+                "tickets_untouched_count": after_fp["tickets_count"],
+                "marketing_untouched_count": after_fp["marketing_count"],
+                "checksum_before": before_fp.get("checksum", ""),
+                "checksum_after": after_fp["checksum"],
+                "untouched": untouched,
+            },
+            "items": items,
+        }
+
+    def restore_demo_all(self, request_id: str, *, actor: str = "dpo") -> Dict[str, Any]:
+        """Restore BOTH flat files AND SQLite subject rows for safe repeated stage demos."""
+        rid = validate_safe_id(request_id, "request_id")
+        clean_actor = validate_actor(actor, default="dpo")
+        req = self.db.query_one("SELECT * FROM erasure_requests WHERE id = ?", (rid,))
+        if req is None:
+            raise LookupError(f"Erasure request '{rid}' not found")
+        snap_dir = self.config.demo_backup_restore_dir / rid
+        db_snap_path = snap_dir / "db_snapshot.json"
+        if not db_snap_path.exists():
+            raise LookupError(
+                f"No full demo snapshot found for '{rid}'. Only requests executed after snapshot capture can be reset."
+            )
+
+        snapshot = safe_read_json(db_snap_path, default={})
+        uid = snapshot["user_id"]
+        plan = json.loads(req["plan_json"] or "{}")
+
+        with FILE_MUTATION_LOCK:
+            file_res = self.restore_demo_snapshot(rid)
+
+        with self.db.transaction() as conn:
+            u = snapshot.get("user_row")
+            if u:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET name = ?, email = ?, phone = ?, dob = ?, city = ?, pincode = ?, address = ?, created_at = ?
+                    WHERE id = ?
+                    """,
+                    (u["name"], u["email"], u["phone"], u["dob"], u["city"], u["pincode"], u["address"], u["created_at"], uid),
+                )
+            for o in snapshot.get("orders_rows") or []:
+                conn.execute(
+                    "UPDATE orders SET ship_address = ?, ship_phone = ? WHERE id = ?",
+                    (o["ship_address"], o["ship_phone"], o["id"]),
+                )
+            for t in snapshot.get("tickets_rows") or []:
+                conn.execute(
+                    "UPDATE tickets SET message = ? WHERE id = ?",
+                    (t["message"], t["id"]),
+                )
+            # Re-insert deleted marketing rows only if absent
+            for m in snapshot.get("marketing_rows") or []:
+                exists = conn.execute(
+                    "SELECT 1 FROM marketing_list WHERE lower(email) = lower(?) LIMIT 1",
+                    (m["email"],),
+                ).fetchone()
+                if not exists:
+                    conn.execute(
+                        "INSERT INTO marketing_list (email, name, phone, segment) VALUES (?, ?, ?, ?)",
+                        (m["email"], m["name"], m["phone"], m["segment"]),
+                    )
+            # Restore pre-erasure consent rows for subject
+            for c in snapshot.get("consents_rows") or []:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO consents
+                    (id, user_id, purpose, data_fields_json, status, granted_at, withdrawn_at, consent_version, source, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        c["id"], c["user_id"], c["purpose"], c["data_fields_json"], c["status"],
+                        c["granted_at"], c["withdrawn_at"], c["consent_version"], c["source"], c["updated_at"],
+                    ),
+                )
+
+            # Remove obsolete certificate row (will unlink PDF below)
+            cert_row = conn.execute(
+                "SELECT pdf_path FROM erasure_certificates WHERE request_id = ?", (rid,)
+            ).fetchone()
+            conn.execute("DELETE FROM erasure_certificates WHERE request_id = ?", (rid,))
+
+            now = utc_now_iso()
+            conn.execute(
+                """
+                UPDATE erasure_requests
+                SET status = 'PLANNED', updated_at = ?, completed_at = NULL,
+                    summary_json = NULL, verification_json = NULL
+                WHERE id = ?
+                """,
+                (now, rid),
+            )
+            for task in conn.execute("SELECT id, storage_type, records_matched FROM erasure_tasks WHERE request_id = ?", (rid,)).fetchall():
+                reset_status = (
+                    "MANUAL_REVIEW"
+                    if task["storage_type"] == "backups" and int(task["records_matched"]) > 0
+                    else ("PENDING" if int(task["records_matched"]) > 0 else "SKIPPED_NOT_FOUND")
+                )
+                conn.execute(
+                    """
+                    UPDATE erasure_tasks
+                    SET status = ?, records_deleted = 0, records_anonymised = 0,
+                        error_message = NULL, executed_at = NULL, verified_at = NULL, detail_json = NULL
+                    WHERE id = ?
+                    """,
+                    (reset_status, task["id"]),
+                )
+
+        if cert_row and cert_row["pdf_path"]:
+            p = Path(cert_row["pdf_path"])
+            if p.exists():
+                p.unlink()
+
+        # Re-scan lineage so Discovery/Lineage immediately reflect restored data
+        self.discovery.scan_user(
+            uid,
+            actor=clean_actor,
+            persist_lineage=True,
+            record_audit=False,
+            override_email=plan.get("original_email"),
+            override_phone=plan.get("original_phone"),
+        )
+
+        self.audit.record(
+            event_type="DEMO_SNAPSHOT_RESTORED",
+            actor=clean_actor,
+            payload={
+                "request_id": rid,
+                "user_id": uid,
+                "restored_files": file_res["restored_paths"],
+                "note": "Reversible demo reset restored SQLite rows and flat files for repeated stage demonstration.",
+            },
+        )
+        return self.get_request(rid)
+
     def restore_demo_snapshot(self, request_id: str) -> Dict[str, Any]:
         """Controlled restore helper for demonstration files (leaves shop.db untouched)."""
         rid = validate_safe_id(request_id, "request_id")
@@ -192,13 +671,6 @@ class ErasureService:
             )
             if cur.rowcount == 0:
                 raise sqlite3.IntegrityError(f"Erasure request '{rid}' is already executing")
-        with FILE_MUTATION_LOCK:
-            self._snapshot_files_for_demo_restore(rid)
-
-        tasks = self.db.query_all(
-            "SELECT * FROM erasure_tasks WHERE request_id = ? ORDER BY id ASC", (rid,)
-        )
-
         # Build matchers anchored strictly to original strong identifiers
         matchers = build_subject_matchers(uid, orig_email, orig_phone)
         uid_re = matchers["uid_re"]
@@ -206,6 +678,14 @@ class ErasureService:
         email_re = matchers["email_re"]
         norm_phone = matchers["norm_phone"]
         phone_re = matchers["phone_re"]
+
+        with FILE_MUTATION_LOCK:
+            self._snapshot_files_for_demo_restore(rid)
+            pre_snapshot = self._capture_full_snapshot(rid, uid, matchers)
+
+        tasks = self.db.query_all(
+            "SELECT * FROM erasure_tasks WHERE request_id = ? ORDER BY id ASC", (rid,)
+        )
 
         for task in tasks:
             st = task["storage_type"]
@@ -492,6 +972,7 @@ class ErasureService:
             "mutable_residuals": mutable_residuals,
             "backup_residuals_manual_review": backup_residuals,
             "external_services_note": "Third-party external services are not covered by automated erasure.",
+            "diff": self._build_erasure_diff(uid, anon_id, pre_snapshot, matchers, refreshed_tasks),
         }
 
         self.db.execute(
@@ -538,6 +1019,7 @@ class ErasureService:
             "completed_at": row["completed_at"],
             "summary": json.loads(row["summary_json"]) if row["summary_json"] else None,
             "verification": json.loads(row["verification_json"]) if row["verification_json"] else None,
+            "has_demo_snapshot": (self.config.demo_backup_restore_dir / row["id"] / "db_snapshot.json").exists(),
         }
         if include_tasks:
             tasks = self.db.query_all(

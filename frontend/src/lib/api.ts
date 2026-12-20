@@ -114,6 +114,54 @@ export interface BackendDiscoveryFinding {
   match_method: string;
 }
 
+export interface MiddlewareTraceStep {
+  stage: string;
+  decision: string;
+  status: 'ok' | 'blocked' | 'alert';
+  ms: number;
+}
+
+export interface MiddlewareTrace {
+  endpoint: string;
+  actor: string;
+  role: string;
+  http_status: number;
+  total_ms: number;
+  steps: MiddlewareTraceStep[];
+  incidents: string[];
+}
+
+export function parseMiddlewareTrace(headers: Record<string, string>): MiddlewareTrace | null {
+  const raw = headers['x-consentguard-trace'];
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as MiddlewareTrace;
+  } catch {
+    return null;
+  }
+}
+
+export interface BackendConsentFairnessAudit {
+  score_passed: number;
+  score_total: number;
+  purposes_count: number;
+  minor_accounts_protected: number;
+  marketing_blocked_403: number;
+  marketing_allowed_200: number;
+  audit_chain_valid: boolean;
+  checks: { id: string; label: string; status: 'PASS' | 'INFO'; evidence: string }[];
+}
+
+export interface BackendCollisionShield {
+  match_policy: string;
+  same_name_count: number;
+  same_address_count: number;
+  global_duplicate_names: number;
+  global_duplicate_addresses: number;
+  phone_variants_checked: string[];
+  false_positives_avoided_note: string;
+}
+
 export interface BackendDiscoveryResult {
   user_id: string;
   user_exists?: boolean;
@@ -124,6 +172,7 @@ export interface BackendDiscoveryResult {
   total_field_findings: number;
   storage_summary: BackendDiscoveryStoreSummary[];
   findings: BackendDiscoveryFinding[];
+  collision_shield?: BackendCollisionShield;
 }
 
 export interface BackendLineageNode {
@@ -172,6 +221,31 @@ export interface BackendErasureTask {
   detail: Record<string, unknown> | null;
 }
 
+export interface BackendErasureDiffItem {
+  storage_type: string;
+  label: string;
+  action: string;
+  before: string;
+  after: string;
+  status: string;
+  preserved_note: string;
+}
+
+export interface BackendErasureDiff {
+  captured_at: string | null;
+  other_customers: {
+    total_other_users: number;
+    users_untouched_count: number;
+    orders_untouched_count: number;
+    tickets_untouched_count: number;
+    marketing_untouched_count: number;
+    checksum_before: string;
+    checksum_after: string;
+    untouched: boolean;
+  };
+  items: BackendErasureDiffItem[];
+}
+
 export interface BackendErasureRequest {
   id: string;
   user_id: string;
@@ -181,6 +255,7 @@ export interface BackendErasureRequest {
   requested_at: string;
   updated_at: string;
   completed_at: string | null;
+  has_demo_snapshot?: boolean;
   summary: {
     records_deleted: number;
     records_anonymised: number;
@@ -195,6 +270,7 @@ export interface BackendErasureRequest {
     mutable_residuals: BackendDiscoveryStoreSummary[];
     backup_residuals_manual_review: BackendDiscoveryStoreSummary[];
     external_services_note: string;
+    diff?: BackendErasureDiff;
   } | null;
   tasks?: BackendErasureTask[];
 }
@@ -326,6 +402,17 @@ export interface BackendIncidentReports {
     action_taken: string;
     text: string;
   };
+  customer_notification_draft_hi?: {
+    language: 'hi';
+    label: string;
+    subject: string;
+    what_happened: string;
+    information_involved: string[];
+    investigation_complete: boolean;
+    status: string;
+    action_taken: string;
+    text: string;
+  };
   regulator_report_draft: {
     incident_summary: string;
     detection_method: string[];
@@ -357,6 +444,9 @@ export interface BackendAuditSummary {
   integrity_valid: boolean;
   checked_events: number;
   broken_at_event_id: string | null;
+  tamper_simulation_active?: boolean;
+  tampered_seq?: number | null;
+  tampered_event_id?: string | null;
   note: string;
 }
 
@@ -616,6 +706,8 @@ export const fetchConsentHistory = (userId: string, purpose?: string) => {
   );
 };
 export const fetchConsentSummary = () => apiFetch<BackendConsentSummary>('/api/privacy/consent/summary');
+export const fetchConsentFairnessAudit = () =>
+  apiFetch<BackendConsentFairnessAudit>('/api/privacy/consent/fairness-audit');
 
 /* ---------------- Discovery & Lineage ---------------- */
 export const scanUserDiscovery = (userId: string) =>
@@ -655,6 +747,11 @@ export const fetchErasureDetail = (requestId: string) =>
   apiFetch<BackendErasureRequest>(`/api/privacy/erasure/${encodeURIComponent(requestId)}`);
 export const executeErasureRequest = (requestId: string) =>
   apiFetch<BackendErasureRequest>(`/api/privacy/erasure/${encodeURIComponent(requestId)}/execute`, {
+    method: 'POST',
+    headers: { 'X-Actor-Id': 'dpo_ui' },
+  });
+export const restoreErasureDemo = (requestId: string) =>
+  apiFetch<BackendErasureRequest>(`/api/privacy/erasure/${encodeURIComponent(requestId)}/restore-demo`, {
     method: 'POST',
     headers: { 'X-Actor-Id': 'dpo_ui' },
   });
@@ -750,7 +847,7 @@ export const fetchIncidentAffected = (incidentId: string, page = 1, limit = 50) 
   );
 export const fetchIncidentReports = (incidentId: string) =>
   apiFetch<BackendIncidentReports>(`/api/privacy/incidents/${encodeURIComponent(incidentId)}/report`);
-export const incidentReportDownloadUrl = (incidentId: string, kind: 'customer' | 'regulator') =>
+export const incidentReportDownloadUrl = (incidentId: string, kind: 'customer' | 'customer_hi' | 'regulator') =>
   `/api/privacy/incidents/${encodeURIComponent(incidentId)}/report?download=${kind}`;
 
 /* ---------------- Audit Trail ---------------- */
@@ -766,6 +863,16 @@ export const fetchAuditEvents = (params: { event_type?: string; actor?: string; 
 export const fetchAuditSummary = () => apiFetch<BackendAuditSummary>('/api/privacy/audit/summary');
 export const verifyAuditChainApi = () =>
   apiFetch<BackendAuditVerify>('/api/privacy/audit/verify', { method: 'POST' });
+export const simulateAuditTamperApi = (seq?: number) =>
+  apiFetch<{ tampered: boolean; seq: number; event_id: string; tampered_at: string }>(
+    '/api/privacy/audit/simulate-tamper',
+    { method: 'POST', body: JSON.stringify(seq !== undefined ? { seq } : {}) }
+  );
+export const restoreAuditTamperApi = () =>
+  apiFetch<{ restored: boolean; seq: number; event_id: string; verification: BackendAuditVerify }>(
+    '/api/privacy/audit/restore-tamper',
+    { method: 'POST' }
+  );
 
 /* ---------------- Dashboard Aggregates ---------------- */
 export const fetchDashboardOverview = () => apiFetch<BackendDashboardOverview>('/api/privacy/dashboard/overview');

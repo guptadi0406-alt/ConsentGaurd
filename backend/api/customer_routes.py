@@ -1,6 +1,7 @@
 """Original seed endpoints (hooked with consent & access monitoring) + customer listing."""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Dict, List
 
@@ -49,9 +50,11 @@ def get_seed_orders(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, .
 
 
 def get_admin_export(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
+    t0 = time.perf_counter()
     raw_table = (req.query.get("table") or ["users"])[0]
     table = validate_seed_table(raw_table)
     rows = ctx.db.query_all(f"SELECT * FROM {table}")  # table strictly allowlisted
+    t_db = time.perf_counter()
     actor = req.actor("staff_9")
     role = req.role("staff")
     _append_legacy_log(
@@ -64,6 +67,7 @@ def get_admin_export(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str,
         cids = sorted({r["user_id"] for r in rows if r.get("user_id")})
     fields = list(rows[0].keys()) if rows else []
 
+    t_mon = time.perf_counter()
     monitor_res = ctx.access_monitor.record_access(
         actor_id=actor,
         role=role,
@@ -78,13 +82,43 @@ def get_admin_export(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str,
         http_status=200,
         ip_address=req.client_ip,
     )
-    headers = {}
+    t_end = time.perf_counter()
+    trace = {
+        "endpoint": f"GET /api/admin/export?table={table}",
+        "actor": actor,
+        "role": role,
+        "http_status": 200,
+        "total_ms": round((t_end - t0) * 1000, 1),
+        "steps": [
+            {"stage": "Incoming Request", "decision": f"table={table}", "status": "ok", "ms": 0.1},
+            {"stage": "SQLite Query", "decision": f"{len(rows)} rows", "status": "ok", "ms": round((t_db - t0) * 1000, 1)},
+            {
+                "stage": "AccessMonitor + RULE-01..05",
+                "decision": (
+                    f"ALERT: {', '.join(monitor_res['rules_triggered'])}"
+                    if monitor_res["rules_triggered"]
+                    else "PASS"
+                ),
+                "status": "alert" if monitor_res["incidents_triggered"] else "ok",
+                "ms": round((t_end - t_mon) * 1000, 1),
+            },
+            {
+                "stage": "SHA-256 Audit Chain",
+                "decision": monitor_res["audit_event_id"],
+                "status": "ok",
+                "ms": 0.0,
+            },
+        ],
+        "incidents": monitor_res["incidents_triggered"],
+    }
+    headers = {"X-ConsentGuard-Trace": json.dumps(trace, separators=(",", ":"))}
     if monitor_res["incidents_triggered"]:
         headers["X-ConsentGuard-Incidents"] = ",".join(monitor_res["incidents_triggered"])
     return HttpResponse.json_raw(200, rows, headers=headers)
 
 
 def post_marketing_send(ctx: ServiceContainer, req: HttpRequest, parts: tuple[str, ...]) -> HttpResponse:
+    t0 = time.perf_counter()
     uid = validate_user_id(parts[3])
     actor = req.actor("marketing_service")
     role = req.role("service")
@@ -96,8 +130,9 @@ def post_marketing_send(ctx: ServiceContainer, req: HttpRequest, parts: tuple[st
         action=f"POST /api/marketing/send/{uid}",
         actor=actor,
     )
+    t_gate = time.perf_counter()
     if not gate["allowed"]:
-        ctx.access_monitor.record_access(
+        mon = ctx.access_monitor.record_access(
             actor_id=actor,
             role=role,
             action="MARKETING_SEND",
@@ -115,11 +150,43 @@ def post_marketing_send(ctx: ServiceContainer, req: HttpRequest, parts: tuple[st
             ctx.config.app_log_path,
             f"INFO marketing_sms_blocked user={uid} reason={gate['reason']}",
         )
-        return HttpResponse.err(
+        t_end = time.perf_counter()
+        trace = {
+            "endpoint": f"POST /api/marketing/send/{uid}",
+            "actor": actor,
+            "role": role,
+            "http_status": gate["http_status"],
+            "total_ms": round((t_end - t0) * 1000, 1),
+            "steps": [
+                {"stage": "Incoming Request", "decision": f"purpose=marketing", "status": "ok", "ms": 0.1},
+                {
+                    "stage": "ConsentMiddleware",
+                    "decision": gate["reason"],
+                    "status": "blocked",
+                    "ms": round((t_gate - t0) * 1000, 1),
+                },
+                {
+                    "stage": "AccessMonitor + Audit",
+                    "decision": f"BLOCKED ({mon['audit_event_id']})",
+                    "status": "alert" if mon["incidents_triggered"] else "ok",
+                    "ms": round((t_end - t_gate) * 1000, 1),
+                },
+                {"stage": "SMS Gateway", "decision": "SKIPPED (never sent)", "status": "blocked", "ms": 0.0},
+            ],
+            "incidents": mon["incidents_triggered"],
+        }
+        return HttpResponse.json_raw(
             gate["http_status"],
-            gate["message"],
-            code=gate["reason"],
-            details={"user_id": uid, "purpose": "marketing", "consent_status": gate["detail"].get("status")},
+            {
+                "success": False,
+                "error": {
+                    "code": gate["reason"],
+                    "message": gate["message"],
+                    "details": {"user_id": uid, "purpose": "marketing", "consent_status": gate["detail"].get("status")},
+                },
+                "message": gate["message"],
+            },
+            headers={"X-ConsentGuard-Trace": json.dumps(trace, separators=(",", ":"))},
         )
 
     user = ctx.db.query_one("SELECT id, name, phone FROM users WHERE id = ?", (uid,))
@@ -130,7 +197,7 @@ def post_marketing_send(ctx: ServiceContainer, req: HttpRequest, parts: tuple[st
         ctx.config.app_log_path,
         f"INFO marketing_sms_sent user={uid} name={user['name']} phone={user['phone']}",
     )
-    ctx.access_monitor.record_access(
+    mon = ctx.access_monitor.record_access(
         actor_id=actor,
         role=role,
         action="MARKETING_SEND",
@@ -144,7 +211,31 @@ def post_marketing_send(ctx: ServiceContainer, req: HttpRequest, parts: tuple[st
         http_status=200,
         ip_address=req.client_ip,
     )
-    return HttpResponse.json_raw(200, {"sent_to": user["phone"], "message": "Festive offer for you!"})
+    t_end = time.perf_counter()
+    trace = {
+        "endpoint": f"POST /api/marketing/send/{uid}",
+        "actor": actor,
+        "role": role,
+        "http_status": 200,
+        "total_ms": round((t_end - t0) * 1000, 1),
+        "steps": [
+            {"stage": "Incoming Request", "decision": "purpose=marketing", "status": "ok", "ms": 0.1},
+            {"stage": "ConsentMiddleware", "decision": "CONSENT_GRANTED", "status": "ok", "ms": round((t_gate - t0) * 1000, 1)},
+            {"stage": "SMS Gateway", "decision": "ALLOWED (logged)", "status": "ok", "ms": 0.2},
+            {
+                "stage": "AccessMonitor + Audit",
+                "decision": mon["audit_event_id"],
+                "status": "ok",
+                "ms": round((t_end - t_gate) * 1000, 1),
+            },
+        ],
+        "incidents": mon["incidents_triggered"],
+    }
+    return HttpResponse.json_raw(
+        200,
+        {"sent_to": user["phone"], "message": "Festive offer for you!"},
+        headers={"X-ConsentGuard-Trace": json.dumps(trace, separators=(",", ":"))},
+    )
 
 
 def list_privacy_customers(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:

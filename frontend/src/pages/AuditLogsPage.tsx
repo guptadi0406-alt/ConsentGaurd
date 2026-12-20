@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Search } from 'lucide-react';
+import { RotateCcw, Search, ShieldAlert } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   fetchAuditEvents,
   fetchAuditSummary,
+  restoreAuditTamperApi,
+  simulateAuditTamperApi,
   verifyAuditChainApi,
   type BackendAuditEvent,
   type BackendAuditSummary,
@@ -20,6 +22,7 @@ import {
   PageHeader,
   Select,
 } from '../components/ui/Primitives';
+import { ConfirmDialog } from '../components/ui/Modal';
 
 export const AuditLogsPage: React.FC = () => {
   const { pushToast } = useApp();
@@ -31,6 +34,9 @@ export const AuditLogsPage: React.FC = () => {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [verifying, setVerifying] = useState(false);
+  const [tamperConfirmOpen, setTamperConfirmOpen] = useState(false);
+  const [tampering, setTampering] = useState(false);
+  const [restoring, setRestoring] = useState(false);
 
   const load = useCallback(async () => {
     const [eRes, sRes] = await Promise.all([
@@ -71,6 +77,45 @@ export const AuditLogsPage: React.FC = () => {
     void load();
   };
 
+  const handleSimulateTamper = async () => {
+    setTamperConfirmOpen(false);
+    setTampering(true);
+    const res = await simulateAuditTamperApi();
+    setTampering(false);
+    if (!res.ok || !res.data) {
+      pushToast({ title: 'Could not simulate tampering', description: res.error ?? 'Error', tone: 'error' });
+      return;
+    }
+    setVerifyRes(null);
+    pushToast({
+      title: `Modified SQLite row #${res.data.seq} (${res.data.event_id})`,
+      description: 'Click "Verify integrity" now to watch the SHA-256 check catch it.',
+      tone: 'warning',
+    });
+    void load();
+  };
+
+  const handleRestoreTamper = async () => {
+    setRestoring(true);
+    const res = await restoreAuditTamperApi();
+    setRestoring(false);
+    if (!res.ok || !res.data) {
+      pushToast({ title: 'Restore failed', description: res.error ?? 'Error', tone: 'error' });
+      return;
+    }
+    setVerifyRes(res.data.verification);
+    pushToast({
+      title: `Restored row #${res.data.seq}`,
+      description: res.data.verification.valid
+        ? 'Original payload restored and SHA-256 chain verified.'
+        : 'Restored payload, but chain still reports a mismatch.',
+      tone: res.data.verification.valid ? 'success' : 'warning',
+    });
+    void load();
+  };
+
+  const tamperActive = Boolean(summary?.tamper_simulation_active);
+
   const eventTypes = Object.keys(summary?.events_by_type ?? {}).sort();
 
   return (
@@ -79,9 +124,31 @@ export const AuditLogsPage: React.FC = () => {
         title="Audit log"
         subtitle="Server-side SHA-256 hash-chained privacy_audit ledger with live verification."
         actions={
-          <Button variant="primary" loading={verifying} onClick={() => void handleVerify()}>
-            Verify integrity
-          </Button>
+          <>
+            {tamperActive ? (
+              <Button
+                variant="secondary"
+                loading={restoring}
+                icon={<RotateCcw className="w-3.5 h-3.5" />}
+                onClick={() => void handleRestoreTamper()}
+              >
+                Restore original row
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                loading={tampering}
+                disabled={(summary?.total_events ?? 0) === 0}
+                icon={<ShieldAlert className="w-3.5 h-3.5" />}
+                onClick={() => setTamperConfirmOpen(true)}
+              >
+                Simulate DB tampering
+              </Button>
+            )}
+            <Button variant="primary" loading={verifying} onClick={() => void handleVerify()}>
+              Verify integrity
+            </Button>
+          </>
         }
       />
 
@@ -96,6 +163,17 @@ export const AuditLogsPage: React.FC = () => {
           }
         />
       </div>
+
+      {tamperActive && (
+        <div className="mb-4 rounded-lg border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+          <span className="text-[var(--text)]">
+            <strong>Demo tamper active:</strong> SQLite row{' '}
+            <span className="font-mono-code">#{summary?.tampered_seq} ({summary?.tampered_event_id})</span> was altered directly in the database.
+            Click <strong>Verify integrity</strong> to detect it, then <strong>Restore original row</strong> to repair it.
+          </span>
+          <span className="text-[11.5px] text-[var(--warning)]">Reversible simulator</span>
+        </div>
+      )}
 
       {verifyRes && (
         <div className="mb-5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
@@ -206,6 +284,23 @@ export const AuditLogsPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={tamperConfirmOpen}
+        onClose={() => setTamperConfirmOpen(false)}
+        onConfirm={() => void handleSimulateTamper()}
+        tone="danger"
+        title="Simulate direct DB tampering?"
+        confirmLabel="Alter 1 row (reversible)"
+        description={
+          <>
+            Backs up the exact original payload outside the audit table, then directly modifies one row inside{' '}
+            <span className="font-mono-code">privacy_audit</span> via SQL <span className="font-mono-code">UPDATE</span> so you can click{' '}
+            <strong>Verify integrity</strong> and prove the SHA-256 chain catches tampering with HTTP 409. Click{' '}
+            <strong>Restore original row</strong> anytime to revert cleanly.
+          </>
+        }
+      />
     </div>
   );
 };

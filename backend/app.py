@@ -75,6 +75,8 @@ def _match_route(
     if parts[:3] == ("api", "privacy", "consent"):
         if method == "GET" and parts == ("api", "privacy", "consent", "summary"):
             return consent_routes.get_summary(ctx, req, parts)
+        if method == "GET" and parts == ("api", "privacy", "consent", "fairness-audit"):
+            return consent_routes.get_fairness_audit(ctx, req, parts)
         if method == "POST" and parts == ("api", "privacy", "consent", "grant"):
             return consent_routes.post_grant(ctx, req, parts)
         if method == "POST" and parts == ("api", "privacy", "consent", "withdraw"):
@@ -112,6 +114,8 @@ def _match_route(
             return erasure_routes.get_certificate(ctx, req, parts)
         if method == "POST" and n == 5 and parts[4] == "execute":
             return erasure_routes.post_execute(ctx, req, parts)
+        if method == "POST" and n == 5 and parts[4] == "restore-demo":
+            return erasure_routes.post_restore_demo(ctx, req, parts)
         if method == "GET" and n == 4:
             return erasure_routes.get_request_detail(ctx, req, parts)
 
@@ -164,6 +168,10 @@ def _match_route(
             return audit_routes.get_summary(ctx, req, parts)
         if method == "POST" and parts == ("api", "privacy", "audit", "verify"):
             return audit_routes.post_verify(ctx, req, parts)
+        if method == "POST" and parts == ("api", "privacy", "audit", "simulate-tamper"):
+            return audit_routes.post_simulate_tamper(ctx, req, parts)
+        if method == "POST" and parts == ("api", "privacy", "audit", "restore-tamper"):
+            return audit_routes.post_restore_tamper(ctx, req, parts)
 
     # ---- Dashboard Stats ----
     if parts[:3] == ("api", "privacy", "dashboard") and method == "GET" and n == 4:
@@ -196,7 +204,7 @@ def make_handler_class(ctx: ServiceContainer) -> type[BaseHTTPRequestHandler]:
                     "Vary": "Origin",
                     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
                     "Access-Control-Allow-Headers": "Content-Type, X-API-Key, X-Actor-Id, X-Actor-Role, X-Purpose",
-                    "Access-Control-Expose-Headers": "X-ConsentGuard-Incidents",
+                    "Access-Control-Expose-Headers": "X-ConsentGuard-Incidents, X-ConsentGuard-Trace",
                     "Access-Control-Max-Age": "600",
                 }
             return {}

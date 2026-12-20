@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, RotateCcw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   createErasureRequest,
@@ -7,6 +7,7 @@ import {
   executeErasureRequest,
   fetchErasureDetail,
   fetchErasureRequests,
+  restoreErasureDemo,
   type BackendErasureRequest,
 } from '../lib/api';
 import { formatDateTime } from '../lib/format';
@@ -37,6 +38,8 @@ export const ErasureCenterPage: React.FC = () => {
 
   const [confirmExecOpen, setConfirmExecOpen] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [restoring, setRestoring] = useState(false);
 
   const loadList = useCallback(async (focusId?: string | null) => {
     setLoading(true);
@@ -103,6 +106,26 @@ export const ErasureCenterPage: React.FC = () => {
       title: `Execution finished: ${res.data.status}`,
       description: `Deleted ${res.data.summary?.records_deleted ?? 0}, anonymised ${res.data.summary?.records_anonymised ?? 0}.`,
       tone: res.data.status === 'FAILED' ? 'error' : res.data.status === 'PARTIAL_MANUAL_REVIEW' ? 'warning' : 'success',
+    });
+  };
+
+  const handleRestoreDemo = async () => {
+    if (!selected) return;
+    setConfirmResetOpen(false);
+    setRestoring(true);
+    const res = await restoreErasureDemo(selected.id);
+    setRestoring(false);
+    if (!res.ok || !res.data) {
+      pushToast({ title: 'Demo reset failed', description: res.error ?? 'Error', tone: 'error' });
+      return;
+    }
+    setSelected(res.data);
+    bumpRefresh();
+    await loadList(res.data.id);
+    pushToast({
+      title: `Demo reset complete for ${res.data.user_id}`,
+      description: 'Original SQLite rows, logs, and JSON files restored. Ready to run erasure again.',
+      tone: 'success',
     });
   };
 
@@ -221,6 +244,17 @@ export const ErasureCenterPage: React.FC = () => {
                 >
                   Execute erasure
                 </Button>
+                {selected.has_demo_snapshot && selected.status !== 'PLANNED' && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    loading={restoring}
+                    icon={<RotateCcw className="w-3 h-3" />}
+                    onClick={() => setConfirmResetOpen(true)}
+                  >
+                    Reset demo
+                  </Button>
+                )}
                 {canDownloadCert && (
                   <a
                     href={erasureCertificatePdfUrl(selected.id)}
@@ -291,6 +325,74 @@ export const ErasureCenterPage: React.FC = () => {
             ))}
           </div>
 
+          {selected.verification?.diff && (
+            <div className="mb-5 pt-4 border-t border-[var(--border)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <div>
+                  <h4 className="text-[13px] font-semibold text-[var(--text)]">Before vs. After Erasure Diff</h4>
+                  <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                    Real pre-erasure baseline compared against live post-erasure SQLite &amp; files (synthetic seed data).
+                  </p>
+                </div>
+                <InlineStatus tone={selected.verification.diff.other_customers.untouched ? 'emerald' : 'red'}>
+                  {selected.verification.diff.other_customers.untouched
+                    ? `${selected.verification.diff.other_customers.users_untouched_count} / ${selected.verification.diff.other_customers.total_other_users} other customers untouched`
+                    : 'Collateral checksum mismatch'}
+                </InlineStatus>
+              </div>
+
+              <div className="mb-3 rounded-md border border-[var(--border)] bg-[var(--inset)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-mono-code text-[var(--text-muted)]">
+                <span>
+                  Other rows preserved: {selected.verification.diff.other_customers.orders_untouched_count} orders ·{' '}
+                  {selected.verification.diff.other_customers.tickets_untouched_count} tickets ·{' '}
+                  {selected.verification.diff.other_customers.marketing_untouched_count} marketing
+                </span>
+                <span>
+                  SHA-256: {selected.verification.diff.other_customers.checksum_before.slice(0, 8)}… →{' '}
+                  {selected.verification.diff.other_customers.checksum_after.slice(0, 8)}…
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {selected.verification.diff.items.map((item) => (
+                  <div key={item.storage_type} className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="text-[12.5px] font-medium text-[var(--text)]">
+                        {item.label} <span className="text-[var(--text-muted)] font-normal">· {item.action}</span>
+                      </div>
+                      <InlineStatus tone={toneForStatus(item.status)} className="text-[11.5px]">
+                        {item.status.replace(/_/g, ' ')}
+                      </InlineStatus>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11.5px] font-mono-code">
+                      <div className="rounded border border-[var(--danger)]/25 bg-[var(--danger-soft)] px-2.5 py-2 text-[var(--text)] break-words">
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--danger)] mb-1">Before</div>
+                        {item.before}
+                      </div>
+                      <div
+                        className={`rounded border px-2.5 py-2 break-words ${
+                          item.status === 'MANUAL_REVIEW'
+                            ? 'border-[var(--warning)]/30 bg-[var(--warning-soft)] text-[var(--text)]'
+                            : 'border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--text)]'
+                        }`}
+                      >
+                        <div
+                          className={`text-[10px] uppercase tracking-wider mb-1 ${
+                            item.status === 'MANUAL_REVIEW' ? 'text-[var(--warning)]' : 'text-[var(--accent-bright)]'
+                          }`}
+                        >
+                          After
+                        </div>
+                        {item.after}
+                      </div>
+                    </div>
+                    <p className="text-[11.5px] text-[var(--text-muted)] mt-1.5">{item.preserved_note}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="pt-4 border-t border-[var(--border)] flex flex-col md:flex-row md:items-center justify-between gap-4">
             <p className="text-[12.5px] text-[var(--text-secondary)]">
               {selected.verification
@@ -348,6 +450,21 @@ export const ErasureCenterPage: React.FC = () => {
             This modifies real records in <strong>shop.db</strong>, <strong>logs/</strong>, and <strong>data/</strong> for{' '}
             <strong>{selected?.user_id}</strong> only (unrelated customers are preserved). A pre-erasure file snapshot is saved under{' '}
             <span className="font-mono-code">backend/runtime/backup_snapshots/</span>. Backups stay flagged as MANUAL_REVIEW.
+          </>
+        }
+      />
+      <ConfirmDialog
+        open={confirmResetOpen && selected !== null}
+        onClose={() => setConfirmResetOpen(false)}
+        onConfirm={() => void handleRestoreDemo()}
+        title={`Reset demo snapshot for ${selected?.user_id}?`}
+        confirmLabel="Restore original data"
+        description={
+          <>
+            Restores the saved pre-erasure SQLite rows, consents, logs, and JSON files for{' '}
+            <strong>{selected?.user_id}</strong>, deletes the obsolete draft certificate, resets{' '}
+            <strong>{selected?.id}</strong> to <strong>PLANNED</strong>, and logs{' '}
+            <span className="font-mono-code">DEMO_SNAPSHOT_RESTORED</span> in the audit chain.
           </>
         }
       />

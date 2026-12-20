@@ -32,3 +32,15 @@ def post_verify(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...
             "message": msg,
         },
     )
+
+
+def post_simulate_tamper(ctx: ServiceContainer, req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
+    raw_seq = req.body_json.get("seq")
+    seq = int(raw_seq) if raw_seq is not None and str(raw_seq).strip() != "" else None
+    res = ctx.audit.simulate_tamper(seq=seq)
+    return HttpResponse.ok(res, res["message"])
+
+
+def post_restore_tamper(ctx: ServiceContainer, _req: HttpRequest, _parts: tuple[str, ...]) -> HttpResponse:
+    res = ctx.audit.restore_tamper()
+    return HttpResponse.ok(res, res["message"])
